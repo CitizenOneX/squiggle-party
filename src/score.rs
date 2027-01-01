@@ -86,6 +86,8 @@ pub struct Result {
     pub straight: f32,
     /// Both ends are in the dots, or at least their ink touches them.
     pub inside: bool,
+    /// It only just missed three stars.
+    pub close: bool,
     pub note: String,
     /// All in mm. `start` and `end`: distance from the dots. `over`: how far
     /// past the middle of the second dot (negative: short). `bow`: height of
@@ -125,6 +127,7 @@ impl Result {
     pub fn praise(&self, before: Option<&Result>) -> &'static str {
         match (self.stars(), before) {
             (3, _) => "Lovely line!",
+            _ if self.close => "So close!",
             (_, Some(b)) if self.straight >= b.straight + 5.0 => "Straighter than last time!",
             (_, Some(b)) if self.aim >= b.aim + 5.0 => "Closer than last time!",
             _ if self.inside => "Great aim!",
@@ -218,6 +221,9 @@ pub fn score(stroke: &[Sample], from: P, to: P, exercise: Exercise, level: Level
     let turned = (turned + 180.0).rem_euclid(360.0) - 180.0;
     let reach = dot + HALF_PEN / PX_PER_MM;
     let inside = start <= reach && end <= reach;
+    // Just outside: by half a dot, and a little.
+    let near = reach + dot / 2.0 + 0.5;
+    let close = start <= near && end <= near && straight >= CLEAN - 7.0 && wobble <= STEADY + 0.15;
     // From memory, where the line went matters before how straight it is.
     let place_first = !inside && (exercise == Exercise::Ghost || straight >= CLEAN || aim < straight);
     let note = if inside && straight >= CLEAN && wobble <= STEADY {
@@ -247,7 +253,7 @@ pub fn score(stroke: &[Sample], from: P, to: P, exercise: Exercise, level: Level
         format!("It ends {:.0} mm to the side of the dot.", edge(end))
     };
     let secs = (stroke[stroke.len() - 1].ms.saturating_sub(stroke[0].ms) as f32 / 1000.0).max(0.001);
-    Some(Result { aim, straight, inside, note, start, end, over, bow, wobble, moved, longer, turned, mm_per_s: chord / PX_PER_MM / secs })
+    Some(Result { aim, straight, inside, close, note, start, end, over, bow, wobble, moved, longer, turned, mm_per_s: chord / PX_PER_MM / secs })
 }
 
 #[cfg(test)]
@@ -329,6 +335,8 @@ mod tests {
                 // One end outside is enough to lose a star, and the tip is about that.
                 let out = miss(r + 5.0);
                 assert!(out.stars() == 2 && (out.note.contains("dot") || out.note.contains("mm too")), "{e:?} {l:?} {out:?}");
+                assert_eq!(out.praise(None), "So close!");
+                assert!(!miss(r * 2.0 + 20.0).close);
                 let shaky = score(&stroke(|t| (line(t).0, 800.0 + 9.0 * (t * 40.0).sin())), A, B, e, l).unwrap();
                 assert!(shaky.stars() == 2 && shaky.note.starts_with("A bit wobbly"), "{e:?} {l:?} {shaky:?}");
             }

@@ -1,0 +1,5 @@
+# Who plays: a name or initial, then the hand they usually draw with.
+# Copy this file to "players" (not committed) and edit it; tools/play.sh
+# copies it to the tablet. Up to 8 players.
+A left
+B right

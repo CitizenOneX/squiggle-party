@@ -1,0 +1,13 @@
+# Installed in /etc/systemd/system by tools/setup-start.sh. Listens for
+# Left+Right pressed together twice and starts the game.
+[Unit]
+Description=linedraw: start the drawing game from the tablet's buttons
+RequiresMountsFor=/home
+
+[Service]
+ExecStart=/home/root/linedraw/starter
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

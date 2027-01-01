@@ -3,6 +3,7 @@
 
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
+use crate::players::{Hand, Played, Player, MOST};
 use crate::score::{score, way, Exercise, Level, Result, Sample, P};
 use crate::text::Text;
 
@@ -11,6 +12,8 @@ pub const ROUNDS: usize = 10;
 const FIELD: Rect = Rect::new(90, 190, SCREEN_W - 180, 1310);
 const QUIT: Rect = Rect::new(SCREEN_W - 210, 30, 180, 90);
 const HAND: Rect = Rect::new(SCREEN_W - 620, 30, 380, 90);
+/// Top left, on the screen after the players.
+const CHANGE: Rect = Rect::new(90, 30, 300, 90);
 const BACK: Rect = Rect::new(SCREEN_W - 420, 30, 180, 90);
 const AGAIN: Rect = Rect::new(90, 1710, 560, 120);
 const NEXT: Rect = Rect::new(754, 1710, 560, 120);
@@ -29,12 +32,6 @@ impl Rng {
         self.0 ^= self.0 << 17;
         (self.0 >> 40) as f32 / (1u64 << 24) as f32
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hand {
-    Left,
-    Right,
 }
 
 pub struct Round {
@@ -66,8 +63,15 @@ pub struct Game {
     hint: &'static str,
     /// A ghost line's dots are showing, and the pen does nothing yet.
     looking: bool,
-    /// Not known yet: the player is asked first.
-    pub hand: Option<Hand>,
+    players: Vec<Player>,
+    /// Which of them is playing; None while choosing.
+    player: Option<usize>,
+    /// The hand in use: the player's own to begin with, but either can be trained.
+    pub hand: Hand,
+    /// Every finished game, oldest first.
+    history: Vec<Played>,
+    /// The best earlier game like the one just finished.
+    best_before: Option<usize>,
     /// These two are None while the player is choosing.
     pub exercise: Option<Exercise>,
     pub level: Option<Level>,
@@ -175,6 +179,10 @@ fn dot<S: Surface>(s: &mut S, c: P, exercise: Exercise, level: Level) {
     }
 }
 
+fn player_button(i: usize) -> Rect {
+    Rect::new(90 + 627 * (i as i32 % 2), 340 + 330 * (i as i32 / 2), 597, 290)
+}
+
 /// The big buttons of the two choosing screens.
 fn choice(i: usize) -> Rect {
     Rect::new(90, 380 + 420 * i as i32, SCREEN_W - 180, 360)
@@ -188,15 +196,46 @@ pub fn ink<S: Surface>(s: &mut S, a: P, b: P) -> Rect {
 }
 
 impl Game {
-    pub fn new(seed: u64, hand: Option<Hand>) -> Self {
-        Game { rounds: Vec::new(), at: 0, hint: "", looking: false, hand, exercise: None, level: None, rng: Rng::new(seed), text: Text::default() }
+    /// Without players, one right-handed player without a name.
+    pub fn new(seed: u64, mut players: Vec<Player>, history: Vec<Played>) -> Self {
+        if players.is_empty() {
+            players.push(Player { name: String::new(), hand: Hand::Right });
+        }
+        players.truncate(MOST);
+        let player = (players.len() == 1).then_some(0);
+        let hand = players[0].hand;
+        Game { rounds: Vec::new(), at: 0, hint: "", looking: false, players, player, hand, history, best_before: None, exercise: None, level: None, rng: Rng::new(seed), text: Text::default() }
     }
 
     fn restart(&mut self) {
-        self.rounds = self.hand.zip(self.level).map_or(Vec::new(), |(h, l)| targets(&mut self.rng, h, l));
+        self.rounds = self.level.map_or(Vec::new(), |l| targets(&mut self.rng, self.hand, l));
         self.at = 0;
         self.hint = "Join the dots in one stroke. Start at either one.";
         self.look();
+    }
+
+    pub fn player_name(&self) -> &str {
+        self.player.map_or("", |i| &self.players[i].name)
+    }
+
+    /// Games like the one being chosen or played, for comparing.
+    fn like(&self, level: Level) -> impl Iterator<Item = &Played> {
+        let like = self.exercise.map(|exercise| Played { player: self.player_name().to_string(), hand: self.hand, exercise, level, stars: 0, first: 0 });
+        self.history.iter().filter(move |g| like.as_ref().is_some_and(|l| l.like(g)))
+    }
+
+    /// Put the game just finished in the history.
+    fn record(&mut self) {
+        let (Some(exercise), Some(level)) = (self.exercise, self.level) else { return };
+        self.best_before = self.like(level).map(|g| g.first).max();
+        let stars = self.rounds.iter().filter_map(|r| r.best.as_ref()).map(|(_, b)| b.stars()).sum();
+        let first = self.rounds.iter().filter(|r| r.first.as_ref().is_some_and(|f| f.stars() == 3)).count();
+        self.history.push(Played { player: self.player_name().to_string(), hand: self.hand, exercise, level, stars, first });
+    }
+
+    /// The finished games, for the caller to keep the new ones.
+    pub fn history(&self) -> &[Played] {
+        &self.history
     }
 
     /// A ghost line starts with a look at its dots.
@@ -238,10 +277,13 @@ impl Game {
         if self.choosing_level() {
             return inside(BACK, x, y) || (0..3).any(|i| inside(choice(i), x, y));
         }
-        if self.hand.is_some() && self.exercise.is_none() {
-            return inside(HAND, x, y) || (0..2).any(|i| inside(choice(i), x, y));
+        if self.player.is_none() {
+            return (0..self.players.len()).any(|i| inside(player_button(i), x, y));
         }
-        (self.hand.is_none() || self.finished()) && (inside(AGAIN, x, y) || inside(NEXT, x, y))
+        if self.exercise.is_none() {
+            return inside(HAND, x, y) || (self.players.len() > 1 && inside(CHANGE, x, y)) || (0..2).any(|i| inside(choice(i), x, y));
+        }
+        self.finished() && (inside(AGAIN, x, y) || inside(NEXT, x, y))
     }
 
     /// The pen was lifted after drawing `stroke`. True if it was scored.
@@ -272,13 +314,16 @@ impl Game {
         if !self.on_button(x, y) {
             return Tap::Nothing;
         }
-        if self.hand.is_none() {
-            self.hand = Some(if inside(AGAIN, x, y) { Hand::Left } else { Hand::Right });
+        if self.player.is_none() {
+            self.player = (0..self.players.len()).find(|i| inside(player_button(*i), x, y));
+            self.hand = self.player.map_or(self.hand, |i| self.players[i].hand);
             return Tap::Redraw;
         }
         if self.exercise.is_none() {
             if inside(HAND, x, y) {
-                self.hand = Some(if self.hand == Some(Hand::Left) { Hand::Right } else { Hand::Left });
+                self.hand = self.hand.other();
+            } else if inside(CHANGE, x, y) {
+                self.player = None;
             } else {
                 self.exercise = (0..2).find(|i| inside(choice(*i), x, y)).map(|i| Exercise::ALL[i]);
             }
@@ -307,7 +352,12 @@ impl Game {
                 let r = &mut self.rounds[self.at];
                 r.before = r.done.take().map(|d| d.1);
             }
-            (false, false) => self.at += 1,
+            (false, false) => {
+                self.at += 1;
+                if self.at == ROUNDS {
+                    self.record();
+                }
+            }
         }
         self.hint = "";
         self.look();
@@ -323,15 +373,28 @@ impl Game {
     pub fn draw<S: Surface>(&self, s: &mut S) {
         s.fill(Rect::new(0, 0, SCREEN_W, SCREEN_H), WHITE);
         self.button(s, QUIT, "Quit");
-        if self.hand.is_none() {
-            self.text.centred(s, SCREEN_W / 2, 800, "Which hand do you draw with?", 80.0, BLACK);
-            self.button(s, AGAIN, "Left");
-            self.button(s, NEXT, "Right");
+        let Some(player) = self.player else {
+            self.text.draw(s, 90, 260, "Who is drawing?", 90.0, BLACK);
+            for (i, p) in self.players.iter().enumerate() {
+                let r = player_button(i);
+                self.button(s, r, "");
+                let px = self.text.fit(&p.name, 150.0, r.w - 40);
+                self.text.centred(s, r.x + r.w / 2, r.y + r.h / 2 + (px / 3.0) as i32, &p.name, px, BLACK);
+            }
             return;
-        }
+        };
+        let player = &self.players[player];
         let Some(exercise) = self.exercise else {
             self.text.draw(s, 90, 260, "What shall we draw?", 90.0, BLACK);
-            self.button(s, HAND, if self.hand == Some(Hand::Left) { "Left-handed" } else { "Right-handed" });
+            self.button(s, HAND, if self.hand == Hand::Left { "Left hand" } else { "Right hand" });
+            if self.players.len() > 1 {
+                let label = format!("Not {}?", player.name);
+                self.button(s, CHANGE, "");
+                self.text.centred(s, CHANGE.x + CHANGE.w / 2, 92, &label, self.text.fit(&label, 54.0, CHANGE.w - 30), BLACK);
+            }
+            if self.hand != player.hand {
+                self.text.draw(s, 90, 335, "Training the other hand: take it slowly.", 48.0, BLACK);
+            }
             for (i, e) in Exercise::ALL.iter().enumerate() {
                 let r = choice(i);
                 let y = (r.y + r.h / 2) as f32;
@@ -351,10 +414,19 @@ impl Game {
             self.text.draw(s, 90, 95, exercise.name(), 60.0, BLACK);
             self.text.draw(s, 90, 260, "Choose your dots", 90.0, BLACK);
             self.button(s, BACK, "Back");
+            let last = Level::ALL.into_iter().filter(|l| self.like(*l).next().is_some()).max_by_key(|l| {
+                self.history.iter().rposition(|g| self.like(*l).any(|h| std::ptr::eq(h, g)))
+            });
             for (i, l) in Level::ALL.iter().enumerate() {
                 let r = choice(i);
                 self.button(s, r, "");
                 self.text.draw(s, r.x + 60, r.y + r.h / 2 + 22, l.name(), 72.0, BLACK);
+                if let Some(best) = self.like(*l).map(|g| g.first).max() {
+                    self.text.draw(s, r.x + 60, r.y + r.h / 2 + 85, &format!("Best first time: {best} of {ROUNDS}"), 44.0, BLACK);
+                }
+                if last == Some(*l) {
+                    self.text.draw(s, r.x + 60, r.y + 75, "Last played", 44.0, BLACK);
+                }
                 let (y, x0, x1) = ((r.y + r.h / 2) as f32, 760.0, 1180.0);
                 line(s, (x0, y), (x1, y), PEN_W, BLACK, 0);
                 dot(s, (x0, y), exercise, *l);
@@ -440,10 +512,21 @@ impl Game {
     fn draw_summary<S: Surface>(&self, s: &mut S) {
         let done: Vec<_> = self.rounds.iter().filter_map(|r| r.best.as_ref().map(|d| (r, d))).collect();
         let total: usize = done.iter().map(|(_, d)| d.1.stars()).sum();
-        self.text.draw(s, 90, 95, self.exercise.map_or("", Exercise::name), 60.0, BLACK);
+        let mut title = self.exercise.map_or("", Exercise::name).to_string();
+        if !self.player_name().is_empty() {
+            title = format!("{}: {title}, {} hand", self.player_name(), self.hand.name());
+        }
+        self.text.draw(s, 90, 95, &title, self.text.fit(&title, 60.0, QUIT.x - 120), BLACK);
         self.text.draw(s, 90, 230, &format!("{total} stars out of {}", 3 * ROUNDS), 90.0, BLACK);
         let clean = self.rounds.iter().filter(|r| r.first.as_ref().is_some_and(|f| f.stars() == 3)).count();
-        self.text.draw(s, 90, 310, &format!("Three stars first time: {clean} of {ROUNDS}"), 64.0, BLACK);
+        let mut first = format!("Three stars first time: {clean} of {ROUNDS}");
+        match self.best_before {
+            Some(b) if clean > b => first += ". Your best yet!",
+            Some(b) if clean == b && b > 0 => first += ". Same as your best!",
+            Some(b) if b > 0 => first += &format!(" (your best: {b})"),
+            _ => {}
+        }
+        self.text.draw(s, 90, 310, &first, self.text.fit(&first, 64.0, SCREEN_W - 180), BLACK);
         for (i, line) in self.advice().iter().enumerate() {
             self.text.draw(s, 90, 390 + 65 * i as i32, line, self.text.fit(line, 54.0, SCREEN_W - 180), BLACK);
         }
@@ -486,12 +569,18 @@ mod tests {
     }
     #[test]
     fn a_game_from_start_to_finish() {
-        let mut g = Game::new(5, None);
-        assert!(!g.drawing());
-        assert_eq!(g.tap(AGAIN.x + 5, AGAIN.y + 5), Tap::Redraw);
-        assert!(g.hand == Some(Hand::Left) && !g.drawing());
+        let mut g = Game::new(5, crate::players::players("P left\nQ right"), Vec::new());
+        assert!(!g.drawing() && g.player.is_none());
+        let who = player_button(0);
+        assert_eq!(g.tap(who.x + 5, who.y + 5), Tap::Redraw);
+        assert!(g.player_name() == "P" && g.hand == Hand::Left && !g.drawing());
+        // Someone else, then back; the other hand is for this turn only.
         assert_eq!(g.tap(HAND.x + 5, HAND.y + 5), Tap::Redraw);
-        assert!(g.hand == Some(Hand::Right) && !g.drawing());
+        assert_eq!(g.hand, Hand::Right);
+        assert_eq!(g.tap(CHANGE.x + 5, CHANGE.y + 5), Tap::Redraw);
+        assert!(g.player.is_none());
+        g.tap(who.x + 5, who.y + 5);
+        assert_eq!(g.hand, Hand::Left);
         let pick = choice(0);
         assert_eq!(g.tap(pick.x + 5, pick.y + 5), Tap::Redraw);
         assert!(g.exercise == Some(Exercise::Dots) && g.choosing_level());
@@ -516,6 +605,8 @@ mod tests {
             }
             assert_eq!(g.tap(NEXT.x + 5, NEXT.y + 5), Tap::Redraw);
         }
+        let played = Played { player: "P".into(), hand: Hand::Left, exercise: Exercise::Dots, level: Level::Small, stars: 30, first: 10 };
+        assert!(g.history() == [played] && g.best_before.is_none());
         assert_eq!(g.advice(), ["Just as straight in every direction!"]);
         assert_eq!(g.tap(NEXT.x + 5, NEXT.y + 5), Tap::Redraw);
         assert!(g.at == 0 && g.drawing());
@@ -526,7 +617,7 @@ mod tests {
     }
     #[test]
     fn ghost_dots_show_then_hide_then_show_again() {
-        let mut g = Game::new(9, Some(Hand::Left));
+        let mut g = Game::new(9, Vec::new(), Vec::new());
         for i in [1, 0] {
             g.tap(choice(i).x + 5, choice(i).y + 5);
         }
@@ -567,8 +658,27 @@ mod tests {
         assert!(t.width(&long, t.fit(&long, 54.0, 900)) <= 900);
     }
     #[test]
+    fn games_are_compared_only_with_their_like() {
+        let old = |hand, level, first| Played { player: "P".into(), hand, exercise: Exercise::Dots, level, stars: 20, first };
+        let mut g = Game::new(5, crate::players::players("P left\nQ right"), vec![
+            old(Hand::Left, Level::Big, 4),
+            old(Hand::Left, Level::Big, 2),
+            old(Hand::Right, Level::Big, 9),
+            old(Hand::Left, Level::Small, 8),
+        ]);
+        g.player = Some(0);
+        g.hand = Hand::Left;
+        (g.exercise, g.level) = (Some(Exercise::Dots), Some(Level::Big));
+        g.restart();
+        g.record();
+        assert_eq!(g.best_before, Some(4));
+        g.player = Some(1);
+        g.record();
+        assert_eq!(g.best_before, None);
+    }
+    #[test]
     fn a_habit_is_named() {
-        let mut g = Game::new(5, Some(Hand::Left));
+        let mut g = Game::new(5, Vec::new(), Vec::new());
         g.exercise = Some(Exercise::Dots);
         g.level = Some(Level::Small);
         g.restart();

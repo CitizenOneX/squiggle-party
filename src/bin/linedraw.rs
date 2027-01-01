@@ -5,7 +5,8 @@
 use linedraw::chord::Hold;
 use linedraw::device::*;
 use linedraw::fb::*;
-use linedraw::game::{ink, Game, Hand, Tap};
+use linedraw::game::{ink, Game, Tap};
+use linedraw::players::{history, players};
 use linedraw::score::Sample;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -14,8 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Every scored stroke is added here, to tune the scoring from real lines.
 const STROKES: &str = "/home/root/linedraw/strokes.jsonl";
-/// "left" or "right", once the player has said.
-const HAND: &str = "/home/root/linedraw/hand";
+/// Who plays (see players.example), and every finished game.
+const PLAYERS: &str = "/home/root/linedraw/players";
+const GAMES: &str = "/home/root/linedraw/games";
 /// Left alone this long, the game ends, so the tablet can sleep again.
 const IDLE: Duration = Duration::from_secs(600);
 /// A finger counts only this long after the pen was last near the screen:
@@ -65,8 +67,8 @@ fn keep(g: &Game) -> io::Result<()> {
     let pts: Vec<String> = stroke.iter().map(|p| format!("[{:.1},{:.1},{},{}]", p.at.0, p.at.1, p.pressure, p.ms - t0)).collect();
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let text = format!(
-        "{{\"at\":{at},\"game\":\"{exercise:?}\",\"level\":\"{level:?}\",\"try\":{},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"stars\":{},\"bow\":[{:.2},{:.2}],\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
-        r.tries, r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.stars(), s.bow.0, s.bow.1, s.wobble, s.over, pts.join(",")
+        "{{\"at\":{at},\"player\":{:?},\"hand\":\"{}\",\"game\":\"{exercise:?}\",\"level\":\"{level:?}\",\"try\":{},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"stars\":{},\"bow\":[{:.2},{:.2}],\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
+        g.player_name(), g.hand.name(), r.tries, r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.stars(), s.bow.0, s.bow.1, s.wobble, s.over, pts.join(",")
     );
     OpenOptions::new().create(true).append(true).open(STROKES)?.write_all(text.as_bytes())
 }
@@ -84,12 +86,8 @@ fn run() -> io::Result<&'static str> {
     let began = Instant::now();
     let now = || began.elapsed().as_millis() as u64;
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-    let hand = match std::fs::read_to_string(HAND).unwrap_or_default().trim() {
-        "left" => Some(Hand::Left),
-        "right" => Some(Hand::Right),
-        _ => None,
-    };
-    let mut g = Game::new(seed, hand);
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    let mut g = Game::new(seed, players(&read(PLAYERS)), history(&read(GAMES)));
     show(&mut fb, &g, UpdateMode::Full)?;
 
     let mut hold = Hold::default();
@@ -218,7 +216,7 @@ fn run() -> io::Result<&'static str> {
             }
         }
         if let Some((x, y)) = tapped {
-            let hand = g.hand;
+            let games = g.history().len();
             match g.tap(x, y) {
                 Tap::Quit => return Ok("quit"),
                 // A full refresh clears what fast ink leaves behind.
@@ -228,10 +226,11 @@ fn run() -> io::Result<&'static str> {
                 }
                 Tap::Nothing => {}
             }
-            if g.hand != hand {
-                let name = if g.hand == Some(Hand::Left) { "left\n" } else { "right\n" };
-                if let Err(e) = std::fs::write(HAND, name) {
-                    eprintln!("linedraw: {HAND}: {e}");
+            for game in &g.history()[games..] {
+                let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let done = OpenOptions::new().create(true).append(true).open(GAMES).and_then(|mut f| f.write_all(game.to_line(at).as_bytes()));
+                if let Err(e) = done {
+                    eprintln!("linedraw: {GAMES}: {e}");
                 }
             }
         }

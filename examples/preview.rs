@@ -17,9 +17,14 @@ fn save(g: &Game, path: String) {
 
 fn main() {
     let dir = std::env::args().nth(1).expect("a folder for the pictures");
-    let mut g = Game::new(20270101, None);
-    save(&g, format!("{dir}/0-hand.png"));
-    g.tap(200, 1760);
+    let who = linedraw::players::players("P left\nQ right\nR right\nS right\nT left\nU right\nW right");
+    let old = linedraw::players::history("1\tP\tleft\tDots\tBig\t24\t2\n2\tP\tleft\tGhost\tBig\t24\t2\n3\tP\tleft\tGhost\tMedium\t20\t1\n");
+    let mut g = Game::new(20270101, who, old);
+    save(&g, format!("{dir}/0-who.png"));
+    g.tap(200, 400);
+    g.tap(900, 80);
+    save(&g, format!("{dir}/0-other-hand.png"));
+    g.tap(900, 80);
     save(&g, format!("{dir}/0-game.png"));
     let arg = |n: usize| std::env::args().nth(n).and_then(|l| l.parse::<usize>().ok()).unwrap_or(0);
     let ghost = arg(3) == 1;
