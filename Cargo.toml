@@ -5,7 +5,10 @@ edition = "2021"
 description = "A line-drawing practice game for the reMarkable 1"
 publish = false
 
+[workspace]
+
 [dependencies]
+rm1 = { path = "rm1" }
 libc = "0.2"
 fontdue = "0.9"
 

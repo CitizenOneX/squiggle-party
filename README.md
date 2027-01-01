@@ -155,7 +155,8 @@ its `ideal` solution, which the demonstration and the tests use. The rest:
 - [`src/app.rs`](src/app.rs): the way in, and the players
 - [`src/art.rs`](src/art.rs): the pieces, as small vector pictures
 - [`src/game.rs`](src/game.rs), [`src/score.rs`](src/score.rs), [`src/bumps.rs`](src/bumps.rs): practice
-- [`src/bin/linedraw.rs`](src/bin/linedraw.rs): the pen, touch, buttons and e-ink panel
+- [`src/bin/linedraw.rs`](src/bin/linedraw.rs): the pen, touch and buttons, and what to refresh when
+- [`rm1/`](rm1/README.md): the tablet's screen and devices, with nothing of the game in it
 
 On e-ink, full redraws are slow, so each mini-game fits on one page, and live
 ink and small animations use the panel's fast black-and-white mode. Waiting
