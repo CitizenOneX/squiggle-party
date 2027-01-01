@@ -104,6 +104,9 @@ const GO: Rect = Rect::new(352, 1650, 700, 150);
 const NEXT: Rect = Rect::new(SCREEN_W - 490, 1700, 400, 130);
 const STOP: Rect = Rect::new(SCREEN_W - 190, 40, 130, 80);
 /// The points while they are counted up.
+/// For someone whose eyes are shut: where no hand rests, and beside the X
+/// that comes next, so that a second tap does not stop the party.
+const DONE_BLIND: Rect = Rect::new(SCREEN_W - 530, 30, 320, 120);
 /// What to do, or how it is going.
 const HINT: Rect = Rect::new(90, 1540, SCREEN_W - 180, 96);
 const COUNT: Rect = Rect::new(90, 1510, 1224, 130);
@@ -370,7 +373,9 @@ impl Party {
             Stage::Intro => vec![(GO, if self.alone() { "Ready!" } else { "Let's go!" }, B::Go)],
             Stage::Handover => vec![(GO, "Ready!", B::Go)],
             Stage::Play => {
-                if self.seat().turn.as_ref().is_some_and(Turn::has_done) { vec![(DONE, "Done!", B::Done)] } else { vec![] }
+                if self.mini() == Mini::Blind {
+                    vec![(DONE_BLIND, "Done!", B::Done)]
+                } else if self.seat().turn.as_ref().is_some_and(Turn::has_done) { vec![(DONE, "Done!", B::Done)] } else { vec![] }
             }
             Stage::Scored | Stage::Ranking | Stage::Board | Stage::Prizes => vec![(NEXT, "Next", B::Go)],
             Stage::Vote => (0..self.seats.len()).map(|i| (vote_tile(i, self.seats.len()), "", B::Pick(i))).collect(),
@@ -394,6 +399,8 @@ impl Party {
             B::Stop => self.sure = true,
             B::Stay => self.sure = false,
             B::Leave => self.over = true,
+            // Nothing drawn yet: a slip, with the eyes shut.
+            B::Done if self.mini() == Mini::Blind && self.turn().is_none_or(|t| !t.begun()) => return Act::None,
             B::Done => {
                 if let Some(t) = &mut self.seat_mut().turn {
                     t.finish();
@@ -705,7 +712,7 @@ impl Party {
                 let Some(turn) = &self.seats[i].turn else { return };
                 self.piece(s, i, (135.0, 85.0), 105.0);
                 let title = format!("{}: {}", self.seats[i].player.name, self.mini().name());
-                text.draw(s, 215, 110, &title, text.fit(&title, 72.0, 950), BLACK);
+                text.draw(s, 215, 110, &title, text.fit(&title, 72.0, if self.mini() == Mini::Blind { 630 } else { 950 }), BLACK);
                 turn.draw(s, text);
                 if self.stage == Stage::Play {
                     self.draw_clock(s, now);
@@ -862,6 +869,30 @@ const _: () = assert!(NEXT.y + NEXT.h < SCREEN_H);
 mod tests {
     use super::*;
 
+    #[test]
+    fn eyes_shut_ends_with_done_but_not_before_a_line() {
+        use crate::fb::MemSurface;
+        let all: Vec<Player> = (0..3).map(|i| Player::new(&i.to_string(), crate::players::Hand::Right)).collect();
+        let mut p = Party::new(all.clone(), vec![Mini::Blind], vec![], &all, 5);
+        let (x, y) = (DONE_BLIND.x + 9, DONE_BLIND.y + 9);
+        for _ in 0..4 {
+            if p.stage == Stage::Play {
+                break;
+            }
+            p.next();
+        }
+        assert!(p.stage == Stage::Play && p.on_button(x, y));
+        p.shown(0);
+        p.draw(&mut MemSurface::new(), &Ui::default(), 0);
+        assert_eq!(p.tap(x, y), Act::None);
+        assert!(p.stage == Stage::Play);
+        let l = (0..40).map(|i| Sample { at: (400.0 + 9.0 * i as f32, 700.0), pressure: 1, ms: i }).collect();
+        p.stroke(l);
+        p.tap(x, y);
+        assert!(p.stage == Stage::Scored);
+        // A second tap does nothing.
+        assert!(!p.on_button(x, y));
+    }
     #[test]
     fn everybody_is_as_likely_to_go_first() {
         let mut app = Rng::new(1_798_804_543_000_000_000);

@@ -835,6 +835,11 @@ impl Turn {
     }
 
     /// Whether the player says when it is finished.
+    /// Whether anything has been drawn.
+    pub fn begun(&self) -> bool {
+        !self.strokes.is_empty()
+    }
+
     pub fn has_done(&self) -> bool {
         self.drawing() && matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles | Mini::Squash)
     }
