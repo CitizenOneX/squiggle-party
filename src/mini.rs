@@ -4,6 +4,7 @@
 
 use crate::art::{ball, fill, lines, picture, spikes, thick, MINE, SHEEP, WOLF};
 use crate::bumps::{self, Shape, Track};
+use crate::colour::{self, Page};
 use crate::critters::{self, brush, draw_puddle, draw_road, Clip, Ground, Maze, Pot, Puddle, Snake, Sprite, HAMSTER, MUNCHER, NOZZLE, TREATS};
 use crate::device::{PX_PER_MM, SCREEN_W};
 use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
@@ -33,13 +34,14 @@ pub enum Mini {
     Maze,
     Puddles,
     Squash,
+    Colour,
     Hose,
     Kick,
 }
 
 impl Mini {
-    pub const ALL: [Mini; 19] = [
-        Mini::Kick, Mini::Hose, Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash,
+    pub const ALL: [Mini; 20] = [
+        Mini::Colour, Mini::Kick, Mini::Hose, Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash,
         Mini::Race, Mini::Mirror, Mini::Slice, Mini::Mines, Mini::Lasso, Mini::Snail, Mini::Flash,
         Mini::Stars, Mini::Coaster, Mini::Shapes, Mini::Tightrope, Mini::Twins, Mini::Blind,
     ];
@@ -59,6 +61,7 @@ impl Mini {
             Mini::Twins => "Twin Worms",
             Mini::Lasso => "Sheep Lasso",
             Mini::Blind => "Eyes Shut!",
+            Mini::Colour => "Colour In!",
             Mini::Munch => "Munch!",
             Mini::Maze => "Hamster Maze",
             Mini::Puddles => "Muddy Puddles",
@@ -84,6 +87,7 @@ impl Mini {
             Mini::Twins => &["Every worm has a twin,", "exactly as long. But the twins have lost", "their bodies! Draw them back on."],
             Mini::Lasso => &["One loop around all the sheep.", "Leave the wolves outside!"],
             Mini::Blind => &["Draw with your eyes shut!", "Then everyone picks the best one."],
+            Mini::Colour => &["Colour in all the grey parts", "with a big fat pen. Be quick,", "but don't go over the lines!"],
             Mini::Munch => &["Eat it all up, every last crumb,", "as fast as you can!"],
             Mini::Maze => &["Ride through the maze to the sunflower.", "Quick! But every wall you bump into", "costs points."],
             Mini::Puddles => &["Run to the finish! To jump over", "a puddle, lift the pen and land", "on the other side. Splat costs 2 seconds."],
@@ -111,6 +115,7 @@ impl Mini {
             Mini::Flash => Some(40_000),
             Mini::Snail => Some(25_000),
             Mini::Blind => Some(25_000),
+            Mini::Colour => Some(60_000),
             Mini::Munch => Some(35_000),
             Mini::Hose => Some(30_000),
             Mini::Kick => Some(60_000),
@@ -184,6 +189,7 @@ enum Puzzle {
     Maze(Maze),
     Puddles { road: Vec<P>, half: f32, at: Vec<Puddle>, ground: Ground },
     Squash(Vec<Snake>),
+    Colour(Page),
     Hose { pots: Vec<Pot>, stay: u64 },
     Kick(Vec<Scene>),
 }
@@ -754,6 +760,10 @@ impl Turn {
                 let treat = TREATS[rng.below(TREATS.len())];
                 Puzzle::Munch { treat, crumbs: critters::crumbs(treat, MID), r: pick(level, [76.0, 64.0, 52.0]) }
             }
+            Mini::Colour => {
+                let (r, slack) = colour::PENS[level as usize];
+                Puzzle::Colour(Page::new(rng.below(colour::PICTURES.len()), r, slack))
+            }
             Mini::Maze => Puzzle::Maze(Maze::new([6, 8, 10][level as usize], rng)),
             Mini::Puddles => {
                 let mut p = Vec::new();
@@ -825,6 +835,7 @@ impl Turn {
             Mini::Twins => "Draw each twin's body: just as long as the first!",
             Mini::Lasso => "One loop around all the sheep. No wolves!",
             Mini::Blind => "Keep them shut!",
+            Mini::Colour => "Fill in all the grey, and mind the lines!",
             Mini::Munch => "Munch munch munch! Lift the pen when it's gone.",
             Mini::Maze => "To the sunflower! Mind the walls.",
             Mini::Puddles => "Lift the pen to jump over the puddles!",
@@ -877,7 +888,7 @@ impl Turn {
     }
 
     pub fn has_done(&self) -> bool {
-        self.drawing() && matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles | Mini::Squash)
+        self.drawing() && matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles | Mini::Squash | Mini::Colour)
     }
 
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> Step {
@@ -893,7 +904,7 @@ impl Turn {
         let pts: Vec<P> = stroke.iter().map(|s| s.at).collect();
         let long = length(&pts);
         let (a, b) = (pts[0], pts[pts.len() - 1]);
-        let several = matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Blind | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles | Mini::Squash);
+        let several = matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Blind | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles | Mini::Squash | Mini::Colour);
         if long < 25.0 && !several {
             return Step::Again; // a touch, not a stroke
         }
@@ -998,6 +1009,17 @@ impl Turn {
             Puzzle::Race { road, half } => drive(road, *half, 25, &self.strokes).1.is_some(),
             Puzzle::Stars(s) => chase(s, self.star_reach(), &self.strokes).1.is_some(),
             Puzzle::Munch { crumbs, r, .. } => critters::eaten(crumbs, *r, &self.strokes).1.is_some(),
+            Puzzle::Colour(page) => {
+                let d = page.done(&self.strokes);
+                let left = d.parts.iter().filter(|p| **p < colour::FULL).count();
+                if left == 0 {
+                    self.hint = "All done? Fill any gaps, or press Done!".into();
+                } else if left < d.parts.len() {
+                    self.hint = format!("Lovely! {left} more to go.");
+                }
+                // Nothing anyone would notice is left.
+                left == 0 && d.all >= 0.985
+            }
             Puzzle::Maze(m) => m.ride(&self.strokes).0.is_some(),
             Puzzle::Puddles { road, half, .. } => drive(road, *half, JUMP, &self.strokes).1.is_some(),
             Puzzle::Squash(_) => {
@@ -1417,6 +1439,23 @@ impl Turn {
                     _ => (55.0 * part, if part > 0.9 { "Nearly! Just a few crumbs left.".into() } else { format!("You ate {:.0}%. Full already?", part * 100.0) }),
                 }
             }
+            Puzzle::Colour(page) => {
+                let d = page.done(&self.strokes);
+                let ms = self.strokes.last().and_then(|s| s.last()).map_or(0, |p| p.ms - self.strokes[0][0].ms);
+                let full = scale(d.all, 0.975, 0.0) / 100.0;
+                let neat = scale(d.spilt, 0.005, pick(self.level, [0.30, 0.24, 0.18])) / 100.0;
+                // By how much grey there was: some pictures have more.
+                let quick = scale(ms as f32 / 1000.0 / page.much(), pick(self.level, [0.22, 0.24, 0.26]), 1.1) / 100.0;
+                // To be quick is worth nothing without being neat.
+                let p = full.powi(2) * (30.0 + 45.0 * neat + 25.0 * neat * quick);
+                (p, if d.all < 0.9 {
+                    format!("{:.0}% coloured in. There was more grey!", 100.0 * d.all)
+                } else if d.spilt < 0.01 && d.all > 0.97 {
+                    format!("So neat! All done in {}.", seconds(ms))
+                } else {
+                    format!("{:.0}% coloured in, and {:.0}% over the lines.", 100.0 * d.all, (100.0 * d.spilt).ceil())
+                })
+            }
             Puzzle::Maze(m) => {
                 let (end, bumps) = m.ride(&self.strokes);
                 labels.extend(bumps.iter().map(|p| (*p, String::new())));
@@ -1545,6 +1584,7 @@ impl Turn {
                 let n = (length(&l) / 12.0) as usize;
                 vec![resample(&l, n)]
             }
+            Puzzle::Colour(page) => page.ideal(),
             Puzzle::Maze(m) => vec![m.way.clone()],
             Puzzle::Puddles { road, at, .. } => {
                 let mut from = 0;
@@ -1756,6 +1796,17 @@ impl Turn {
                     }
                 }
             }
+            Puzzle::Colour(page) => {
+                page.draw(s);
+                for l in points_of(&self.strokes) {
+                    page.ink(s, &l);
+                }
+                if !over {
+                    page.sample(s, text);
+                } else {
+                    page.treat(s, &page.done(&self.strokes));
+                }
+            }
             Puzzle::Maze(_) | Puzzle::Puddles { .. } => self.ground(s, Rect::SCREEN),
             Puzzle::Squash(snakes) => for snake in snakes {
                 snake.draw(s);
@@ -1781,7 +1832,7 @@ impl Turn {
         }
         for l in &self.strokes {
             match &self.puzzle {
-                Puzzle::Munch { .. } => {}
+                Puzzle::Munch { .. } | Puzzle::Colour(_) => {}
                 // Wiped off in play, and shown again at the end.
                 Puzzle::Hose { .. } => if over || self.began.is_none() {
                     path(s, &l.iter().map(|p| p.at).collect::<Vec<_>>(), if over { 3 } else { 6 }, if over { grey } else { BLACK }, false);
@@ -1892,6 +1943,10 @@ impl Turn {
                     head(s, *c);
                 }
                 all(WORM / 2.0 + 2.0)
+            }
+            Puzzle::Colour(page) => {
+                page.ink(s, &new.iter().map(|p| p.at).collect::<Vec<_>>());
+                all(page.r + 2.0)
             }
             Puzzle::Squash(_) => {
                 new.windows(2).for_each(|w| squash(s, &w[0], &w[1]));
@@ -2049,6 +2104,10 @@ pub fn demo(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
         let n = t.strokes[0].len() * if mini == Mini::Munch { 9 } else { 12 } / 20;
         t.strokes[0].truncate(n);
     }
+    if mini == Mini::Colour {
+        // Some is left, to show what the grey is for.
+        t.strokes.truncate(t.strokes.len() * 3 / 5);
+    }
     if mini == Mini::Kick {
         t.strokes.truncate(1);
     }
@@ -2180,7 +2239,7 @@ mod tests {
     #[test]
     fn what_moves_with_the_pen_leaves_the_page_as_it_was() {
         use crate::fb::MemSurface;
-        for mini in [Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash] {
+        for mini in [Mini::Colour, Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash] {
             for seed in [5, 6] {
                 let mut t = Turn::new(mini, Level::ALL[seed as usize % 3], Hand::Right, &mut Rng::new(seed * 7919));
                 t.shown(0);
@@ -2206,7 +2265,11 @@ mod tests {
                     if k == last && mini == Mini::Squash {
                         break;
                     }
-                    assert_eq!(t.stroke(l), Step::More, "{mini:?}");
+                    let step = t.stroke(l);
+                    if mini == Mini::Colour && step == Step::Over {
+                        break; // there is a surprise on it now
+                    }
+                    assert_eq!(step, Step::More, "{mini:?}");
                     let mut s = MemSurface::new();
                     t.draw(&mut s, &Text::default());
                     let off = s.pixels.iter().zip(&live.pixels).filter(|(a, b)| a != b).count();
@@ -2520,6 +2583,23 @@ mod tests {
             t.finish();
         }
         assert!(t.score.clone().unwrap().points <= 30, "{:?}", t.score);
+    }
+
+    #[test]
+    fn colouring_has_to_be_neat_before_it_is_quick() {
+        let new = || Turn::new(Mini::Colour, Level::Big, Hand::Right, &mut Rng::new(3));
+        let mut t = new();
+        let ideal = t.ideal();
+        let neat = play(&mut t, ideal.clone(), 900.0).points;
+        // All over the page, very fast.
+        let mut t = new();
+        let all = (0..40).map(|i| { let y = 300.0 + 29.0 * i as f32; if i % 2 == 0 { vec![(100.0, y), (1300.0, y)] } else { vec![(1300.0, y), (100.0, y)] } }).collect();
+        let wild = play(&mut t, all, 6000.0).points;
+        let mut t = new();
+        let half = play(&mut t, ideal[..ideal.len() / 2].to_vec(), 900.0).points;
+        let mut t = new();
+        let none = play(&mut t, vec![], 900.0).points;
+        assert!(neat > 80 && wild <= 32 && half < neat - 20 && none == 0, "{neat} {wild} {half} {none}");
     }
 
     #[test]
