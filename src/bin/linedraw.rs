@@ -316,6 +316,11 @@ fn run() -> io::Result<&'static str> {
                             s.push(Sample { at, pressure, ms: now() });
                         } else if waiting {
                             // Ignored until lifted.
+                        } else if let Some(p) = pen_tap.filter(|_| a.drawing() && !a.on_button(px.0, px.1)) {
+                            // It only began on a button: a line, and no tap.
+                            pen_tap = None;
+                            let from = Sample { at: (p.0 as f32, p.1 as f32), pressure, ms: now() };
+                            stroke = Some(vec![from, Sample { at, ..from }]);
                         } else if pen_tap.is_none() && a.on_button(px.0, px.1) {
                             pen_tap = Some(px);
                         } else if pen_tap.is_none() && a.drawing() && stroke.is_none() {
@@ -352,6 +357,9 @@ fn run() -> io::Result<&'static str> {
                 let then = show(&mut fb, &a, act, now())?;
                 if then.is_some() {
                     wake_at = None;
+                } else if a.drawing() {
+                    // The stroke may have set something going.
+                    wake_at = a.wake(now()).map(|ms| Instant::now() + Duration::from_millis(ms));
                 }
                 next = then.or(next);
             }

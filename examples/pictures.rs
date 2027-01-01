@@ -81,7 +81,7 @@ fn blind(shake: f32, rng: &mut Rng) -> Vec<Vec<P>> {
 }
 
 fn speed(mini: Mini) -> f32 {
-    match mini { Mini::Race | Mini::Puddles => 380.0, Mini::Maze => 300.0, Mini::Munch => 1100.0, Mini::Stars => 800.0, _ => 620.0 }
+    match mini { Mini::Race | Mini::Puddles => 380.0, Mini::Maze => 300.0, Mini::Munch => 1100.0, Mini::Hose => 900.0, Mini::Stars => 800.0, _ => 620.0 }
 }
 
 /// Plays the turn on the page, filming it if asked to.
@@ -109,9 +109,17 @@ fn play(p: &mut Party, ui: &Ui, mini: Mini, who: &str, now: &mut u64, rng: &mut 
     } else {
         p.ideal()
     };
-    for l in strokes {
+    for (k, l) in strokes.into_iter().enumerate() {
+        // Flowers come and go meanwhile.
+        while p.cue(k).is_some_and(|cue| cue > *now) {
+            *now += p.wake(*now).unwrap_or(1000);
+            p.tick(&mut s, ui, *now, false);
+            if let Some(f) = film.as_deref_mut() {
+                f.show(&s, 30);
+            }
+        }
         // Counting corners and keeping to a road take more care.
-        let care = match mini { Mini::Snail => 0.13, Mini::Race => 1.2, Mini::Maze => 1.3, Mini::Puddles => 0.9, Mini::Squash => 0.5, Mini::Mines => 0.5, Mini::Mirror | Mini::Flash | Mini::Twins => 2.2, Mini::Tightrope | Mini::Slice => 1.5, _ => 1.0 };
+        let care = match mini { Mini::Snail => 0.13, Mini::Race => 1.2, Mini::Maze => 1.3, Mini::Puddles => 0.9, Mini::Squash => 0.5, Mini::Hose => 1.2, Mini::Mines => 0.5, Mini::Mirror | Mini::Flash | Mini::Twins => 2.2, Mini::Tightrope | Mini::Slice => 1.5, _ => 1.0 };
         let start = l[0];
         let mut l = if mini == Mini::Blind { l } else { by_hand(&l, shake * care, rng) };
         if mini == Mini::Twins {

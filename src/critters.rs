@@ -393,6 +393,144 @@ pub fn draw_road<S: Surface>(s: &mut S, road: &[P], half: f32) {
     }
 }
 
+// ---- Flowers to water
+
+/// Where the water comes out.
+pub const NOZZLE: P = (702.0, 1225.0);
+pub const POT: (i32, i32) = (240, 222);
+
+pub struct Pot {
+    pub at: P,
+    /// When it comes up, from the start of the turn (ms).
+    pub from: u64,
+    /// The cats that come and sleep beside the way to it, for as long as it is thirsty.
+    pub cats: Vec<P>,
+}
+
+impl Pot {
+    pub fn room(&self) -> Rect {
+        let pot = Rect::new(self.at.0 as i32 - POT.0 / 2, self.at.1 as i32 - POT.1 / 2, POT.0, POT.1);
+        self.cats.iter().map(|c| Rect::new(c.0 as i32 - 74, c.1 as i32 - 74, 148, 148)).fold(pot, Rect::with)
+    }
+}
+
+/// `n` pots, none where another has been, the last gone when `limit` is over.
+pub fn pots(n: usize, stay: u64, limit: u64, rng: &mut Rng) -> Vec<Pot> {
+    let mut room: Vec<P> = (0..25).map(|i| (212.0 + 245.0 * (i % 5) as f32, 345.0 + 225.0 * (i / 5) as f32))
+        .filter(|p| dist(*p, NOZZLE) > 240.0 && (p.1 < 1200.0 || (p.0 - NOZZLE.0).abs() > 400.0)).collect();
+    rng.shuffle(&mut room);
+    let gap = (limit - stay - 700) / (n as u64 - 1);
+    room.into_iter().take(n).enumerate().map(|(i, at)| Pot { at, from: 600 + gap * i as u64, cats: vec![] }).collect()
+}
+
+/// How near a cat's middle the water may come before it gets wet.
+pub const CAT: f32 = 54.0;
+
+/// Lets cats lie down on both sides of the way to each pot, with a gap of
+/// twice `room` between them. Where there is no space for two there is one,
+/// or none. Never in the way of another pot that is up at the same time.
+/// Returns how many cats there are.
+pub fn cats(pots: &mut [Pot], stay: u64, room: f32, rng: &mut Rng) -> usize {
+    let off = |c: P, to: P| {
+        let (d, e) = ((to.0 - NOZZLE.0, to.1 - NOZZLE.1), (c.0 - NOZZLE.0, c.1 - NOZZLE.1));
+        let t = ((d.0 * e.0 + d.1 * e.1) / (d.0 * d.0 + d.1 * d.1)).clamp(0.0, 1.0);
+        (e.0 - d.0 * t).hypot(e.1 - d.1 * t)
+    };
+    for i in 0..pots.len() {
+        let (at, from) = (pots[i].at, pots[i].from);
+        let long = dist(at, NOZZLE);
+        let side = ((at.1 - NOZZLE.1) / long * (CAT + room), (NOZZLE.0 - at.0) / long * (CAT + room));
+        let fits = |c: &P| {
+            (90.0..1314.0).contains(&c.0) && (300.0..1190.0).contains(&c.1) && dist(*c, NOZZLE) > 165.0
+                && pots.iter().enumerate().filter(|(_, p)| p.from < from + stay).all(|(j, p)| {
+                    ((c.0 - p.at.0).abs() > 155.0 || (c.1 - p.at.1).abs() > 145.0)
+                        && (j == i || p.from + stay <= from || off(*c, p.at) > CAT + room && p.cats.iter().all(|d| dist(*c, *d) > 135.0))
+                })
+        };
+        let mut best = Vec::new();
+        for _ in 0..30 {
+            let t = rng.between(0.35, 0.85);
+            let mid = (NOZZLE.0 + (at.0 - NOZZLE.0) * t, NOZZLE.1 + (at.1 - NOZZLE.1) * t);
+            let two: Vec<P> = [(mid.0 + side.0, mid.1 + side.1), (mid.0 - side.0, mid.1 - side.1)].into_iter().filter(fits).collect();
+            if two.len() > best.len() {
+                best = two;
+            }
+        }
+        pots[i].cats = best;
+    }
+    pots.iter().map(|p| p.cats.len()).sum()
+}
+
+/// A cat curled up asleep, and one that has just got wet.
+pub const CATS: [&str; 2] = [
+    "k E 52 58 46 34
+     k M8 50 L10 22 L26 34 L40 32 L54 20 L56 50 Z
+     k E 32 52 26 21
+     s3 M78 15 H88 L78 26 H88 M92 2 H99 L92 10 H99
+     w M17 50 C19 56 25 56 27 50 L25 49 C23 52 21 52 19 49 Z
+     w M37 50 C39 56 45 56 47 50 L45 49 C43 52 41 52 39 49 Z
+     w M29 58 L35 58 L32 62 Z
+     w M40 84 C60 86 80 78 86 60 L82 58 C76 74 60 80 42 79 Z",
+    "k M24 96 C20 60 30 50 50 50 C70 50 80 60 76 96 Z
+     k M22 12 L36 22 L64 22 L78 12 L80 44 C78 62 22 62 20 44 Z
+     s7 M74 90 C96 88 96 66 88 54
+     w E 38 36 7 8
+     w E 62 36 7 8
+     k E 38 37 2.5 3.5
+     k E 62 37 2.5 3.5
+     w E 50 51 6 5
+     s3 M18 40 L2 36 M18 47 L2 50 M82 40 L98 36 M82 47 L98 50
+     k M8 2 C2 12 6 17 9 17 C13 17 15 12 8 2 Z
+     k M50 -4 C44 6 48 11 51 11 C55 11 57 6 50 -4 Z
+     k M92 2 C86 12 90 17 93 17 C97 17 99 12 92 2 Z",
+];
+
+/// Flowers in a pot: in bloom, or hanging their heads.
+pub fn flowers(happy: bool) -> String {
+    let mut art = String::new();
+    if happy {
+        art += "s3.5 M46 60 C44 46 36 40 26 28 M50 60 V24 M54 60 C56 48 64 42 75 32\n";
+        for (x, y) in [(25.0, 24.0), (50.0, 15.0), (76.0, 28.0)] {
+            for i in 0..5 {
+                let (sin, cos) = ((i as f32 - 1.25) / 5.0 * TAU).sin_cos();
+                art += &format!("o3 E {} {} 6.5 6.5\n", x + 8.5 * cos, y + 8.5 * sin);
+            }
+            art += &format!("k E {x} {y} 5.5 5.5\n");
+        }
+    } else {
+        art += "s3.5 M46 60 C44 34 24 30 20 50 M50 60 C48 30 62 24 64 42 M54 60 C58 40 76 38 80 54\n";
+        for (x, y) in [(19.0, 55.0), (65.0, 47.0), (81.0, 59.0)] {
+            art += &format!("k M{} {y} C{} {} {} {} {} {y} L{} {} L{x} {} L{} {} Z\n", x - 7.0, x - 7.0, y - 10.0, x + 7.0, y - 10.0, x + 7.0, x + 5.0, y + 7.0, y + 2.0, x - 5.0, y + 7.0);
+        }
+    }
+    art + "o4 M31 68 L69 68 L65 97 L35 97 Z\no4 M26 58 L74 58 L74 69 L26 69 Z"
+}
+
+/// Nobody came: what is left of them.
+pub const TOO_LATE: &str = "s3.5 M44 60 L41 50 M51 60 L54 46 L61 51 M58 60 L60 54
+    k E 20 93 7 3.5
+    k E 81 94 7 3.5
+    o4 M31 68 L69 68 L65 97 L35 97 Z
+    o4 M26 58 L74 58 L74 69 L26 69 Z";
+
+pub fn draw_hose<S: Surface>(s: &mut S) {
+    let coil: Vec<P> = (0..=150).map(|i| i as f32 / 150.0).map(|t| {
+        let (sin, cos) = (t * 2.75 * TAU + 0.5 * TAU).sin_cos();
+        (560.0 + cos * (28.0 + 122.0 * t), 1402.0 + sin * (10.0 + 48.0 * t))
+    }).collect();
+    let mut tube = coil;
+    let end = tube[tube.len() - 1];
+    tube.extend(lines(&format!("M{} {} C{} {} 700 1440 702 1320", end.0, end.1, end.0 + 60.0, end.1 - 4.0)).remove(0));
+    thick(s, &tube, 20.0, BLACK);
+    thick(s, &tube, 11.0, WHITE);
+    let (x, y) = NOZZLE;
+    fill(s, &[vec![(x - 26.0, y + 104.0), (x + 26.0, y + 104.0), (x + 17.0, y + 40.0), (x - 17.0, y + 40.0)]], BLACK);
+    fill(s, &[vec![(x - 30.0, y + 42.0), (x + 30.0, y + 42.0), (x + 30.0, y + 26.0), (x - 30.0, y + 26.0)]], BLACK);
+    for d in [-20.0, 0.0, 20.0] {
+        ball(s, (x + d, y + 14.0 - if d == 0.0 { 6.0 } else { 0.0 }), 4.0, BLACK);
+    }
+}
+
 // ---- Snakes
 
 const THIN: f32 = 12.0;
