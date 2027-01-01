@@ -1,0 +1,1307 @@
+//! The mini-games of a party. Each is one page for one player and a few
+//! strokes of the pen, and ends in 0 to 100 points. Where a game has several
+//! parts they are all on the page at once, as the panel is slow to change.
+
+use crate::art::{ball, fill, lines, picture, spikes, thick, MINE, SHEEP, WOLF};
+use crate::bumps::{self, Shape, Track};
+use crate::device::{PX_PER_MM, SCREEN_W};
+use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
+use crate::game::{disc, dot, line, path, Rng};
+use crate::players::Hand;
+use crate::score::{dist, resample, scale, score, Exercise, Level, Sample, P};
+use crate::text::Text;
+use std::f32::consts::{PI, TAU};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mini {
+    Tightrope,
+    Mirror,
+    Flash,
+    Shapes,
+    Race,
+    Mines,
+    Coaster,
+    Slice,
+    Stars,
+    Snail,
+    Twins,
+    Lasso,
+    Blind,
+}
+
+impl Mini {
+    pub const ALL: [Mini; 13] = [
+        Mini::Race, Mini::Mirror, Mini::Slice, Mini::Mines, Mini::Lasso, Mini::Snail, Mini::Flash,
+        Mini::Stars, Mini::Coaster, Mini::Shapes, Mini::Tightrope, Mini::Twins, Mini::Blind,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mini::Tightrope => "Tightrope",
+            Mini::Mirror => "Mirror, Mirror",
+            Mini::Flash => "Flash!",
+            Mini::Shapes => "Shape Up!",
+            Mini::Race => "Grand Prix",
+            Mini::Mines => "Minefield",
+            Mini::Coaster => "Roller Coaster",
+            Mini::Slice => "Fair Shares",
+            Mini::Stars => "Star Chaser",
+            Mini::Snail => "Dizzy Snail",
+            Mini::Twins => "Twins",
+            Mini::Lasso => "Sheep Lasso",
+            Mini::Blind => "Eyes Shut!",
+        }
+    }
+
+    /// What to do, in at most three short lines.
+    pub fn rules(self) -> &'static [&'static str] {
+        match self {
+            Mini::Tightrope => &["Pull three ropes tight!", "One straight line from ring to ring."],
+            Mini::Mirror => &["Half the picture is missing.", "Draw its reflection before time runs out!"],
+            Mini::Flash => &["A picture shows for a moment...", "and it's gone! Draw it from memory."],
+            Mini::Shapes => &["Draw four perfect shapes,", "each in one go."],
+            Mini::Race => &["Race to the finish!", "Every time you leave the road", "costs 2 seconds."],
+            Mini::Mines => &["Look where the mines are. They vanish!", "Then draw a safe way to the flag."],
+            Mini::Coaster => &["Fit the right number of bumps", "on each track, in one go."],
+            Mini::Slice => &["One cut each, right across.", "Make two equal halves!"],
+            Mini::Stars => &["Join the stars in order: 1, 2, 3...", "The clock starts when you see them!"],
+            Mini::Snail => &["Spiral out from the middle.", "More rings, more points! But it ends", "if the line touches itself."],
+            Mini::Twins => &["Draw a twin for each stick:", "just as long, from the dot."],
+            Mini::Lasso => &["One loop around all the sheep.", "Leave the wolves outside!"],
+            Mini::Blind => &["Draw with your eyes shut!", "Then everyone picks the best one."],
+        }
+    }
+
+    /// Each player gets a page of their own, as it would not be fair to
+    /// have watched the one before.
+    pub fn secret(self) -> bool {
+        matches!(self, Mini::Flash | Mini::Mines)
+    }
+
+    /// Time for the whole turn (ms), for the games with a clock on the page.
+    fn limit(self) -> Option<u64> {
+        match self {
+            Mini::Mirror => Some(45_000),
+            Mini::Flash => Some(40_000),
+            Mini::Snail => Some(25_000),
+            Mini::Blind => Some(25_000),
+            _ => None,
+        }
+    }
+}
+
+/// Where the games are drawn: between the title and the points.
+pub const PAGE: Rect = Rect::new(90, 230, SCREEN_W - 180, 1250);
+pub const DONE: Rect = Rect::new(SCREEN_W - 450, 1700, 360, 130);
+/// The time left.
+pub const CLOCK: Rect = Rect::new(90, 178, SCREEN_W - 180, 22);
+const MID: P = (SCREEN_W as f32 / 2.0, 855.0);
+
+/// Halves of pictures: how far from the mirror, and how far down.
+const HALVES: [&str; 7] = [
+    "M0 32 C10 4 42 -2 48 14 C54 34 26 48 4 50 C32 50 44 66 36 82 C28 96 8 86 0 64 M0 28 C4 14 10 6 18 6",
+    "M0 24 C6 2 48 -2 48 32 C48 60 16 78 0 98",
+    "M0 2 L22 30 L10 30 L32 56 L14 56 L42 84 L8 84 L8 98 L0 98",
+    "M0 10 L30 10 C30 42 24 56 6 62 L6 82 L26 86 L26 96 L0 96 M30 18 C50 14 48 46 25 46",
+    "M0 24 L14 26 L38 4 L44 50 C42 82 20 94 0 94 M12 48 L26 42 M0 66 L8 62 M12 72 L36 68",
+    "M0 38 L18 38 L18 14 L32 0 L46 14 L46 96 L12 96 L12 76 C12 62 4 58 0 58",
+    "M0 2 C16 16 22 40 20 62 L44 84 L44 96 L20 84 L0 84 M0 30 C10 30 10 48 0 48",
+];
+
+/// Pictures to remember, 100 by 100.
+const SCENES: [&str; 9] = [
+    "M20 45 L50 12 L80 45 L80 92 L20 92 Z M42 92 L42 64 L58 64 L58 92",
+    "M8 50 C25 18 62 18 75 50 C62 82 25 82 8 50 M75 50 L95 28 L95 72 Z E 28 43 3 3",
+    "M12 66 L88 66 L72 88 L28 88 Z M50 66 L50 8 L82 56 L50 56",
+    "E 50 70 26 23 E 50 32 17 15 M34 18 L66 18 M41 18 L41 2 L59 2 L59 18",
+    "M8 50 C12 8 88 8 92 50 Z M50 50 L50 82 C50 98 32 98 32 82",
+    "M50 6 L76 90 L8 38 L92 38 L24 90 Z",
+    "M22 28 L70 28 L66 88 L26 88 Z M69 40 C94 36 92 72 67 70",
+    "M50 42 L50 96 M50 80 C36 80 30 70 28 62 M50 72 C64 72 70 62 72 54 E 50 24 18 18",
+    "M30 8 L30 74 M30 8 L74 20 L74 84 E 20 76 11 9 E 64 86 11 9 M30 24 L74 36",
+];
+
+const DARES: [&str; 12] = [
+    "a snowman", "a cat", "a house", "a pirate ship", "an elephant", "a bicycle",
+    "a monster", "a birthday cake", "a dinosaur", "a cow", "a robot", "a banana on holiday",
+];
+
+/// Things to share out.
+const FOOD: [&str; 7] = [
+    "E 50 50 46 46",
+    "M50 6 C62 6 62 24 64 36 C70 50 86 58 84 76 C80 98 20 98 16 76 C14 58 30 50 36 36 C38 24 38 6 50 6 Z",
+    "M4 50 C18 20 54 18 70 42 L96 24 L90 50 L96 76 L70 58 C54 82 18 80 4 50 Z",
+    "M50 4 C76 4 88 42 86 62 C84 84 68 96 50 96 C32 96 16 84 14 62 C12 42 24 4 50 4 Z",
+    "M6 78 L90 14 C98 40 98 60 90 84 Z",
+    "M4 50 C4 -2 96 -2 96 50 L66 54 L70 94 L30 94 L34 54 Z",
+    "M14 60 C0 56 2 34 20 34 C20 10 54 6 60 26 C78 16 94 32 86 48 C102 54 98 78 82 78 L22 80 C6 80 4 66 14 60 Z",
+];
+
+enum Puzzle {
+    Ropes(Vec<(P, P)>),
+    Mirror { half: usize, given_left: bool },
+    Flash(usize),
+    Shapes,
+    Race { road: Vec<P>, half: f32 },
+    Mines { at: Vec<P>, safe: Vec<P> },
+    Coaster(Vec<(Track, P, P)>),
+    Slice(Vec<Vec<P>>),
+    Stars(Vec<P>),
+    Snail,
+    Twins(Vec<(P, P, P)>),
+    Lasso { sheep: Vec<P>, wolves: Vec<P>, loop_: Vec<P> },
+    Blind(&'static str),
+}
+
+/// What a stroke led to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The ink stays as it is; more to come.
+    More,
+    /// The stroke is thrown away: show the page without it.
+    Again,
+    Over,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Score {
+    pub points: i32,
+    /// What happened, and what would bring more points.
+    pub note: String,
+}
+
+pub struct Turn {
+    pub mini: Mini,
+    pub level: Level,
+    puzzle: Puzzle,
+    pub strokes: Vec<Vec<Sample>>,
+    /// Which part of the page each stroke belongs to.
+    part: Vec<usize>,
+    hint: String,
+    /// The page is there only to be looked at, for now.
+    looking: bool,
+    /// When the page was first ready to be drawn on.
+    began: Option<u64>,
+    pub score: Option<Score>,
+    /// What each part came to, to show beside it.
+    labels: Vec<(P, String)>,
+}
+
+fn pick(level: Level, v: [f32; 3]) -> f32 {
+    v[level as usize]
+}
+
+fn points_of(strokes: &[Vec<Sample>]) -> Vec<Vec<P>> {
+    strokes.iter().map(|s| s.iter().map(|p| p.at).collect()).collect()
+}
+
+fn length(l: &[P]) -> f32 {
+    l.windows(2).map(|w| dist(w[0], w[1])).sum()
+}
+
+/// Points along the lines, about `step` apart.
+fn spread(shape: &[Vec<P>], step: f32) -> Vec<P> {
+    shape.iter().flat_map(|l| {
+        let n = (length(l) / step) as usize;
+        if l.len() < 2 || n < 2 { l.clone() } else { resample(l, n + 1) }
+    }).collect()
+}
+
+/// How far apart two drawings are: the mean distance from each point of
+/// one to the nearest of the other, both ways, so that what is missing
+/// counts as much as what should not be there.
+fn apart(a: &[Vec<P>], b: &[Vec<P>], step: f32) -> f32 {
+    let (a, b) = (spread(a, step), spread(b, step));
+    if a.is_empty() || b.is_empty() {
+        return f32::MAX;
+    }
+    let way = |from: &[P], to: &[P]| {
+        from.iter().map(|p| to.iter().map(|q| (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).fold(f32::MAX, f32::min).sqrt()).sum::<f32>() / from.len() as f32
+    };
+    (way(&a, &b) + way(&b, &a)) / 2.0
+}
+
+/// Left, top, width and height.
+fn bounds(shape: &[Vec<P>]) -> (P, f32, f32) {
+    let all = || shape.iter().flatten();
+    let (x0, x1) = all().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
+    let (y0, y1) = all().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+    ((x0, y0), (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+}
+
+fn placed(shape: &[Vec<P>], c: P, k: f32) -> Vec<Vec<P>> {
+    shape.iter().map(|l| l.iter().map(|p| (c.0 + (p.0 - 50.0) * k, c.1 + (p.1 - 50.0) * k)).collect()).collect()
+}
+
+/// `shape` moved and sized (not stretched) to sit where `ink` is.
+fn over(shape: &[Vec<P>], ink: &[Vec<P>]) -> (Vec<Vec<P>>, f32) {
+    let (a, aw, ah) = bounds(shape);
+    let (b, bw, bh) = bounds(ink);
+    let k = (bw + bh) / (aw + ah);
+    let (ca, cb) = ((a.0 + aw / 2.0, a.1 + ah / 2.0), (b.0 + bw / 2.0, b.1 + bh / 2.0));
+    (shape.iter().map(|l| l.iter().map(|p| (cb.0 + (p.0 - ca.0) * k, cb.1 + (p.1 - ca.1) * k)).collect()).collect(), (bw + bh) / 2.0)
+}
+
+/// Distance from a point to a line of straight pieces.
+fn near(p: P, l: &[P]) -> f32 {
+    l.windows(2).map(|w| {
+        let (d, e) = ((w[1].0 - w[0].0, w[1].1 - w[0].1), (p.0 - w[0].0, p.1 - w[0].1));
+        let t = ((d.0 * e.0 + d.1 * e.1) / (d.0 * d.0 + d.1 * d.1).max(1e-6)).clamp(0.0, 1.0);
+        (e.0 - d.0 * t).hypot(e.1 - d.1 * t)
+    }).fold(f32::MAX, f32::min)
+}
+
+fn encloses(l: &[P], p: P) -> bool {
+    (0..l.len()).filter(|i| {
+        let (a, b) = (l[*i], l[(i + 1) % l.len()]);
+        (a.1 <= p.1) != (b.1 <= p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
+    }).count() % 2 == 1
+}
+
+fn smooth(p: &[P]) -> Vec<P> {
+    let at = |i: isize| p[i.clamp(0, p.len() as isize - 1) as usize];
+    let mut out = Vec::new();
+    for i in 0..p.len() as isize - 1 {
+        let (a, b, c, d) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+        for j in 0..40 {
+            let t = j as f32 / 40.0;
+            let f = |a: f32, b: f32, c: f32, d: f32| 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t);
+            out.push((f(a.0, b.0, c.0, d.0), f(a.1, b.1, c.1, d.1)));
+        }
+    }
+    out.push(p[p.len() - 1]);
+    let n = (length(&out) / 8.0) as usize;
+    resample(&out, n)
+}
+
+/// `n` places in the page at least `gap` from each other and that `ok` allows.
+fn scatter(rng: &mut Rng, n: usize, gap: f32, margin: f32, ok: impl Fn(P) -> bool) -> Option<Vec<P>> {
+    let mut out: Vec<P> = Vec::new();
+    for _ in 0..4000 {
+        if out.len() == n {
+            break;
+        }
+        let p = (rng.between(PAGE.x as f32 + margin, (PAGE.x + PAGE.w) as f32 - margin), rng.between(PAGE.y as f32 + margin, (PAGE.y + PAGE.h) as f32 - margin));
+        if ok(p) && out.iter().all(|q| dist(p, *q) >= gap) {
+            out.push(p);
+        }
+    }
+    (out.len() == n).then_some(out)
+}
+
+const GRID: f32 = 24.0;
+const MINE_R: f32 = 48.0;
+const START: P = (MID.0, 1420.0);
+const FLAG: P = (MID.0, 300.0);
+
+/// The shortest way past the mines with a little room to spare.
+fn safe_way(mines: &[P]) -> Option<Vec<P>> {
+    let (w, h) = ((PAGE.w as f32 / GRID) as i32, (PAGE.h as f32 / GRID) as i32 + 1);
+    let at = |x: i32, y: i32| (PAGE.x as f32 + (x as f32 + 0.5) * GRID, PAGE.y as f32 + y as f32 * GRID);
+    let cell = |p: P| (((p.0 - PAGE.x as f32) / GRID) as i32, ((p.1 - PAGE.y as f32) / GRID).round() as i32);
+    let ((sx, sy), (fx, fy)) = (cell(START), cell(FLAG));
+    let mut best = vec![f32::MAX; (w * h) as usize];
+    let mut from = vec![(0, 0); (w * h) as usize];
+    let i = |x: i32, y: i32| (y * w + x) as usize;
+    best[i(sx, sy)] = 0.0;
+    let mut todo = std::collections::VecDeque::from([(sx, sy)]);
+    while let Some((x, y)) = todo.pop_front() {
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= w || ny >= h || mines.iter().any(|m| dist(*m, at(nx, ny)) < MINE_R + 30.0) {
+                continue;
+            }
+            let d = best[i(x, y)] + (dx as f32).hypot(dy as f32);
+            if d + 0.01 < best[i(nx, ny)] {
+                best[i(nx, ny)] = d;
+                from[i(nx, ny)] = (x, y);
+                todo.push_back((nx, ny));
+            }
+        }
+    }
+    if best[i(fx, fy)] == f32::MAX {
+        return None;
+    }
+    let (mut out, mut c) = (vec![FLAG], (fx, fy));
+    while c != (sx, sy) {
+        c = from[i(c.0, c.1)];
+        out.push(at(c.0, c.1));
+    }
+    out.push(START);
+    out.reverse();
+    Some(out)
+}
+
+/// The corners of one of the four shapes, or its outline, 100 by 100.
+const FOUR: [(&str, &str); 4] = [
+    ("circle", "E 50 50 50 50"),
+    ("square", "M0 0 H100 V100 H0 Z"),
+    ("triangle", "M50 0 L100 86.600 L0 86.600 Z"),
+    ("star", "M50 0 L80.900 95.100 L0 36.300 L100 36.300 L19.100 95.100 Z"),
+];
+
+fn quarter(i: usize) -> P {
+    (MID.0 + if i % 2 == 0 { -312.0 } else { 312.0 }, if i < 2 { 560.0 } else { 1190.0 })
+}
+
+const SLICES: [(P, f32); 3] = [((380.0, 540.0), 480.0), ((1024.0, 540.0), 480.0), ((MID.0, 1160.0), 560.0)];
+const SNAIL_R: f32 = 600.0;
+
+/// The pieces a stroke cuts a shape into, as parts of the whole, biggest first.
+fn cut(shape: &[P], stroke: &[P]) -> Vec<f32> {
+    const CELL: f32 = 4.0;
+    let ((x0, y0), w, h) = bounds(&[shape.to_vec()]);
+    let (w, h) = ((w / CELL) as i32 + 1, (h / CELL) as i32 + 1);
+    let mut free: Vec<bool> = (0..w * h).map(|i| encloses(shape, (x0 + (i % w) as f32 * CELL, y0 + (i / w) as f32 * CELL))).collect();
+    let mut wall = vec![false; free.len()];
+    // A cut that stops just short of the edge still counts.
+    let mut s = stroke.to_vec();
+    let stretch = |a: P, b: P| {
+        let d = dist(a, b).max(1.0);
+        (a.0 + (a.0 - b.0) / d * 22.0, a.1 + (a.1 - b.1) / d * 22.0)
+    };
+    let k = s.len().saturating_sub(1).min(12);
+    let (a, b) = (stretch(s[0], s[k]), stretch(s[s.len() - 1], s[s.len() - 1 - k]));
+    s.insert(0, a);
+    s.push(b);
+    for p in spread(&[s], 2.0) {
+        let (x, y) = (((p.0 - x0) / CELL).round() as i32, ((p.1 - y0) / CELL).round() as i32);
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1)] {
+            if (0..w).contains(&(x + dx)) && (0..h).contains(&(y + dy)) {
+                wall[((y + dy) * w + x + dx) as usize] = true;
+            }
+        }
+    }
+    for (f, w) in free.iter_mut().zip(&wall) {
+        *f &= !w;
+    }
+    let mut sizes = Vec::new();
+    for i in 0..free.len() {
+        if !free[i] {
+            continue;
+        }
+        let (mut todo, mut n) = (vec![i as i32], 0);
+        free[i] = false;
+        while let Some(c) = todo.pop() {
+            n += 1;
+            let x = c % w;
+            for (ok, d) in [(x > 0, c - 1), (x + 1 < w, c + 1), (c >= w, c - w), (c + w < w * h, c + w)] {
+                if ok && free[d as usize] {
+                    free[d as usize] = false;
+                    todo.push(d);
+                }
+            }
+        }
+        sizes.push(n as f32);
+    }
+    let all: f32 = sizes.iter().sum();
+    // Crumbs are not pieces.
+    let mut sizes: Vec<f32> = sizes.into_iter().map(|n| n / all).filter(|n| *n > 0.01).collect();
+    sizes.sort_by(|a, b| b.total_cmp(a));
+    sizes
+}
+
+/// How many times a stroke goes round before it touches itself or leaves
+/// the circle, and where that was.
+fn rings(stroke: &[P]) -> (f32, Option<P>) {
+    const CELL: f32 = 5.0;
+    let n = (length(stroke) / 4.0) as usize;
+    if n < 20 {
+        return (0.0, None);
+    }
+    let side = (2.0 * SNAIL_R / CELL) as i32 + 4;
+    let mut seen = vec![u32::MAX; (side * side) as usize];
+    let (mut turned, mut before) = (0.0f32, None::<f32>);
+    for (i, p) in resample(stroke, n).iter().enumerate() {
+        let d = (p.0 - MID.0, p.1 - MID.1);
+        let r = d.0.hypot(d.1);
+        if r > SNAIL_R {
+            return (turned.abs() / TAU, Some(*p));
+        }
+        if r < 24.0 {
+            continue;
+        }
+        let a = d.1.atan2(d.0);
+        if let Some(b) = before {
+            turned += (a - b + PI).rem_euclid(TAU) - PI;
+        }
+        before = Some(a);
+        let (x, y) = (((d.0 + SNAIL_R) / CELL) as i32 + 1, ((d.1 + SNAIL_R) / CELL) as i32 + 1);
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)] {
+            let c = seen[((y + dy) * side + x + dx) as usize];
+            if c != u32::MAX && i as u32 - c > 12 {
+                return (turned.abs() / TAU, Some(*p));
+            }
+        }
+        seen[(y * side + x) as usize] = i as u32;
+    }
+    (turned.abs() / TAU, None)
+}
+
+/// How a drive went: how far along the road it got, when it reached the
+/// end, and where it left the road.
+fn drive(road: &[P], half: f32, strokes: &[Vec<Sample>]) -> (usize, Option<u64>, Vec<P>) {
+    let (mut at, mut off, mut crashes) = (0usize, false, Vec::new());
+    for s in strokes {
+        for w in s.windows(2).flat_map(|w| {
+            let n = (dist(w[0].at, w[1].at) / 12.0).ceil().max(1.0) as usize;
+            (1..=n).map(move |i| {
+                let t = i as f32 / n as f32;
+                ((w[0].at.0 + (w[1].at.0 - w[0].at.0) * t, w[0].at.1 + (w[1].at.1 - w[0].at.1) * t), w[1].ms)
+            })
+        }) {
+            let (p, ms) = w;
+            // Only a little way ahead, so that there are no short cuts.
+            let (i, d) = (at.saturating_sub(12)..(at + 25).min(road.len())).map(|i| (i, dist(road[i], p))).fold((at, f32::MAX), |a, b| if b.1 < a.1 { b } else { a });
+            if d > half {
+                if !off {
+                    crashes.push(p);
+                }
+                off = true;
+                if d > half + 30.0 {
+                    continue;
+                }
+            } else {
+                off = false;
+            }
+            at = at.max(i);
+            if at + 4 >= road.len() {
+                return (road.len(), Some(ms), crashes);
+            }
+        }
+    }
+    (at, None, crashes)
+}
+
+/// How many of the stars were joined in order, and when the last was reached.
+fn chase(stars: &[P], r: f32, strokes: &[Vec<Sample>]) -> (usize, Option<u64>) {
+    let mut next = 0;
+    for w in strokes.iter().flat_map(|s| s.windows(2)) {
+        while next < stars.len() && near(stars[next], &[w[0].at, w[1].at]) <= r {
+            next += 1;
+            if next == stars.len() {
+                return (next, Some(w[1].ms));
+            }
+        }
+    }
+    (next, None)
+}
+
+impl Turn {
+    pub fn new(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
+        let puzzle = match mini {
+            Mini::Tightrope => Puzzle::Ropes((0..3).map(|i| {
+                let (w, dy) = (rng.between(640.0, 1060.0), rng.between(-130.0, 130.0));
+                let x = rng.between(150.0, 1254.0 - w);
+                let y = 420.0 + 430.0 * i as f32;
+                ((x, y - dy), (x + w, y + dy))
+            }).collect()),
+            Mini::Mirror => Puzzle::Mirror { half: rng.below(HALVES.len()), given_left: hand == Hand::Right },
+            Mini::Flash => Puzzle::Flash(rng.below(SCENES.len())),
+            Mini::Shapes => Puzzle::Shapes,
+            Mini::Race => {
+                let mut p = Vec::new();
+                for row in 0..4 {
+                    let y = 340.0 + 335.0 * row as f32;
+                    let mut xs = [190.0, 460.0, 730.0, 960.0, 1190.0];
+                    if row % 2 == 1 {
+                        xs.reverse();
+                    }
+                    for x in xs {
+                        p.push((x, y + rng.between(-58.0, 58.0)));
+                    }
+                }
+                Puzzle::Race { road: smooth(&p), half: pick(level, [56.0, 44.0, 32.0]) }
+            }
+            Mini::Mines => {
+                let n = [7, 10, 13][level as usize];
+                let (mut at, mut safe) = (Vec::new(), None);
+                while safe.is_none() {
+                    // Two are always on the straight way.
+                    let (a, b) = ((MID.0 + rng.between(-40.0, 40.0), rng.between(560.0, 760.0)), (MID.0 + rng.between(-40.0, 40.0), rng.between(960.0, 1160.0)));
+                    let Some(more) = scatter(rng, n - 2, 165.0, 60.0, |p| [START, FLAG].iter().all(|q| dist(p, *q) > 200.0) && dist(p, a) > 165.0 && dist(p, b) > 165.0) else { continue };
+                    at = more;
+                    at.extend([a, b]);
+                    safe = safe_way(&at);
+                }
+                Puzzle::Mines { at, safe: safe.unwrap_or_default() }
+            }
+            Mini::Coaster => {
+                let (unit, width) = bumps::size(level);
+                let more = level as usize;
+                let first = if rng.next() < 0.5 { Shape::Hills } else { Shape::Waves };
+                let second = if rng.next() < 0.6 { Shape::Loops } else { Shape::Bowls };
+                let counts = [3 + rng.below(3) + more, 4 + rng.below(4) + more];
+                Puzzle::Coaster([(first, counts[0], 680.0), (second, counts[1], 1260.0)].into_iter().map(|(shape, want, base)| {
+                    let t = Track { shape, trace: want, want, unit, tall: false };
+                    let (x, y) = ((SCREEN_W as f32 - width) / 2.0, base - t.dots_up());
+                    (t, (x, y), (x + width, y))
+                }).collect())
+            }
+            Mini::Slice => {
+                let mut food: Vec<usize> = (1..FOOD.len()).collect();
+                rng.shuffle(&mut food);
+                // The round one is the easiest, and comes first.
+                food.insert(0, 0);
+                Puzzle::Slice(SLICES.iter().zip(food).map(|((c, size), f)| {
+                    let (sin, cos) = rng.between(-0.5, 0.5).sin_cos();
+                    let k = size / 100.0;
+                    lines(FOOD[f])[0].iter().map(|p| (p.0 - 50.0, p.1 - 50.0)).map(|p| (c.0 + (p.0 * cos - p.1 * sin) * k, c.1 + (p.0 * sin + p.1 * cos) * k)).collect()
+                }).collect())
+            }
+            Mini::Stars => {
+                let n = [9, 11, 13][level as usize];
+                loop {
+                    if let Some(s) = scatter(rng, n, 220.0, 70.0, |_| true) {
+                        break Puzzle::Stars(s);
+                    }
+                }
+            }
+            Mini::Snail => Puzzle::Snail,
+            Mini::Twins => Puzzle::Twins((0..3).map(|i| {
+                let y = 430.0 + 420.0 * i as f32;
+                let (l, a) = (rng.between(190.0, 400.0), rng.between(0.35, 1.0) * PI / 2.0 * if rng.next() < 0.5 { 1.0 } else { -1.0 });
+                let half = (a.cos() * l / 2.0, a.sin() * l / 2.0);
+                ((340.0 - half.0, y - half.1), (340.0 + half.0, y + half.1), (760.0, y))
+            }).collect()),
+            Mini::Lasso => loop {
+                let (a, b) = (rng.between(0.0, TAU), rng.between(0.0, TAU));
+                let r = |t: f32| 395.0 + 95.0 * (2.0 * t + a).sin() + 75.0 * (3.0 * t + b).sin();
+                let gap = |p: P| dist(p, MID) - r((p.1 - MID.1).atan2(p.0 - MID.0));
+                let wolves = [3, 5, 6][level as usize];
+                let (Some(sheep), Some(wolves)) = (scatter(rng, 6, 150.0, 70.0, |p| gap(p) < -85.0), scatter(rng, wolves, 170.0, 70.0, |p| (85.0..260.0).contains(&gap(p)))) else { continue };
+                break Puzzle::Lasso { sheep, wolves, loop_: (0..=120).map(|i| i as f32 / 120.0 * TAU).map(|t| (MID.0 + t.cos() * r(t), MID.1 + t.sin() * r(t))).collect() };
+            },
+            Mini::Blind => Puzzle::Blind(DARES[rng.below(DARES.len())]),
+        };
+        let mut t = Turn { mini, level, puzzle, strokes: Vec::new(), part: Vec::new(), hint: String::new(), looking: mini.secret(), began: None, score: None, labels: Vec::new() };
+        t.hint = match &t.puzzle {
+            Puzzle::Flash(_) => "Look carefully...".into(),
+            Puzzle::Mines { .. } => "Where are the mines? Remember!".into(),
+            Puzzle::Blind(what) => format!("Eyes shut! Draw {what}."),
+            Puzzle::Race { .. } => "The clock starts when you do. Go!".into(),
+            Puzzle::Snail => "Start in the middle. Round and round!".into(),
+            _ => String::new(),
+        };
+        if t.hint.is_empty() {
+            t.hint = t.asks().into();
+        }
+        t
+    }
+
+    /// What is to be done, in one line.
+    fn asks(&self) -> &'static str {
+        match self.mini {
+            Mini::Tightrope => "Three straight lines, each in one go.",
+            Mini::Mirror => "Draw the other half!",
+            Mini::Flash => "Draw what you saw! Any size, anywhere.",
+            Mini::Shapes => "Four shapes, each in one go. Nice and big!",
+            Mini::Race => "Stay on the road!",
+            Mini::Mines => "Draw a safe way to the flag!",
+            Mini::Coaster => "Fill both tracks, each in one go.",
+            Mini::Slice => "One cut each: two equal halves!",
+            Mini::Stars => "1, 2, 3... Quick, join them in order!",
+            Mini::Snail => "Round and round!",
+            Mini::Twins => "From each dot, a line as long as the stick.",
+            Mini::Lasso => "One loop around all the sheep. No wolves!",
+            Mini::Blind => "Keep them shut!",
+        }
+    }
+
+    pub fn over(&self) -> bool {
+        self.score.is_some()
+    }
+
+    pub fn drawing(&self) -> bool {
+        !self.looking && !self.over()
+    }
+
+    /// How long the page stays before it goes blank.
+    pub fn look_ms(&self) -> Option<u64> {
+        self.looking.then(|| pick(self.level, if self.mini == Mini::Mines { [6000.0, 4500.0, 3500.0] } else { [4000.0, 3000.0, 2000.0] }) as u64)
+    }
+
+    pub fn hide(&mut self) {
+        self.looking = false;
+        self.hint = self.asks().into();
+    }
+
+    /// The page is on view: the clock starts, if it has not.
+    pub fn shown(&mut self, now: u64) {
+        if self.drawing() {
+            self.began.get_or_insert(now);
+        }
+    }
+
+    /// Time left, in the games that have a clock.
+    pub fn left(&self, now: u64) -> Option<u64> {
+        let limit = self.mini.limit().filter(|_| self.drawing())?;
+        Some((self.began? + limit).saturating_sub(now))
+    }
+
+    /// The same as a part of the whole.
+    pub fn part_left(&self, now: u64) -> Option<f32> {
+        Some(self.left(now)? as f32 / self.mini.limit()? as f32)
+    }
+
+    /// Whether the player says when it is finished.
+    pub fn has_done(&self) -> bool {
+        self.drawing() && matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Race | Mini::Stars)
+    }
+
+    pub fn stroke(&mut self, stroke: Vec<Sample>) -> Step {
+        if !self.drawing() || stroke.is_empty() {
+            return Step::More;
+        }
+        let pts: Vec<P> = stroke.iter().map(|s| s.at).collect();
+        let long = length(&pts);
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        let several = matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Blind | Mini::Race | Mini::Stars);
+        if long < 25.0 && !several {
+            return Step::Again; // a touch, not a stroke
+        }
+        // The part of the page it was meant for, if there are parts left.
+        let nearest = |at: &dyn Fn(usize) -> f32, n: usize| (0..n).fold((0, f32::MAX), |best, i| if at(i) < best.1 { (i, at(i)) } else { best }).0;
+        let mid = { let (c, w, h) = bounds(std::slice::from_ref(&pts)); (c.0 + w / 2.0, c.1 + h / 2.0) };
+        let (part, parts) = match &self.puzzle {
+            Puzzle::Ropes(r) => {
+                let i = nearest(&|i| (dist(a, r[i].0) + dist(b, r[i].1)).min(dist(a, r[i].1) + dist(b, r[i].0)), 3);
+                if dist(a, b) < 0.4 * dist(r[i].0, r[i].1) {
+                    self.hint = "All the way to the other ring, in one go!".into();
+                    return Step::Again;
+                }
+                (i, 3)
+            }
+            Puzzle::Shapes => {
+                if long < 250.0 {
+                    self.hint = "Bigger, and in one go!".into();
+                    return Step::Again;
+                }
+                (nearest(&|i| dist(mid, quarter(i)), 4), 4)
+            }
+            Puzzle::Coaster(t) => {
+                let i = nearest(&|i| (mid.1 - (t[i].0.unit * -0.5 + if i == 0 { 680.0 } else { 1260.0 })).abs(), 2);
+                if (a.0 - b.0).abs() < 0.4 * (t[i].2 .0 - t[i].1 .0) {
+                    self.hint = "All the way to the other ring, in one go!".into();
+                    return Step::Again;
+                }
+                (i, 2)
+            }
+            Puzzle::Slice(shapes) => {
+                let i = nearest(&|i| dist(mid, SLICES[i].0), 3);
+                if cut(&shapes[i], &pts).len() < 2 {
+                    self.hint = "Cut right across, from edge to edge!".into();
+                    return Step::Again;
+                }
+                (i, 3)
+            }
+            Puzzle::Twins(t) => (nearest(&|i| dist(a, t[i].2).min(dist(b, t[i].2)), 3), 3),
+            Puzzle::Mines { .. } => {
+                if dist(a, START) > 130.0 || dist(b, FLAG) > 130.0 {
+                    self.hint = "From the start to the flag, in one go!".into();
+                    return Step::Again;
+                }
+                (0, 1)
+            }
+            Puzzle::Snail => {
+                if rings(&pts).0 < 1.0 {
+                    self.hint = "Start in the middle. Round and round!".into();
+                    return Step::Again;
+                }
+                (0, 1)
+            }
+            Puzzle::Lasso { .. } => {
+                if long < 400.0 {
+                    self.hint = "One big loop around the sheep!".into();
+                    return Step::Again;
+                }
+                (0, 1)
+            }
+            _ => (0, usize::MAX),
+        };
+        if parts != usize::MAX && self.part.contains(&part) {
+            self.hint = "That one is done: no second goes!".into();
+            return Step::Again;
+        }
+        self.hint = self.asks().into();
+        self.strokes.push(stroke);
+        self.part.push(part);
+        let over = match &self.puzzle {
+            Puzzle::Race { road, half } => drive(road, *half, &self.strokes).1.is_some(),
+            Puzzle::Stars(s) => chase(s, self.star_r(), &self.strokes).1.is_some(),
+            _ => self.part.len() == parts,
+        };
+        if over {
+            self.finish();
+            Step::Over
+        } else {
+            Step::More
+        }
+    }
+
+    fn star_r(&self) -> f32 {
+        pick(self.level, [62.0, 50.0, 40.0])
+    }
+
+    /// The picture as it should be.
+    fn target(&self) -> Vec<Vec<P>> {
+        match &self.puzzle {
+            Puzzle::Mirror { half, given_left } => half_at(*half, if *given_left { 1.0 } else { -1.0 }),
+            Puzzle::Flash(i) => placed(&lines(SCENES[*i]), MID, 10.5),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The turn is over, by finishing or by running out of time.
+    pub fn finish(&mut self) {
+        self.looking = false;
+        let ink = points_of(&self.strokes);
+        let in_part = |i: usize| self.part.iter().position(|p| *p == i).map(|j| (&self.strokes[j], &ink[j]));
+        let mut labels = Vec::new();
+        let seconds = |ms: u64| format!("{:.1} seconds", ms as f32 / 1000.0);
+        let (points, note): (f32, String) = match &self.puzzle {
+            Puzzle::Ropes(r) => {
+                let (mut sum, mut worst) = (0.0, (f32::MAX, String::new()));
+                for (i, (a, b)) in r.iter().enumerate() {
+                    let got = in_part(i).and_then(|(s, _)| score(s, *a, *b, Exercise::Dots, self.level));
+                    let p = got.as_ref().map_or(0.0, |g| 0.55 * g.straight + 0.45 * g.aim);
+                    sum += p / 3.0;
+                    labels.push(((MID.0, a.1.max(b.1) + 120.0), format!("{p:.0}")));
+                    if p < worst.0 {
+                        worst = (p, got.map_or("One rope is missing.".into(), |g| g.note));
+                    }
+                }
+                (sum, if sum >= 92.0 { "All three good and tight!".into() } else { worst.1 })
+            }
+            Puzzle::Mirror { .. } => {
+                let d = apart(&ink, &self.target(), 9.0) / PX_PER_MM;
+                let p = scale(d, pick(self.level, [1.2, 0.9, 0.7]), pick(self.level, [16.0, 12.5, 10.0]));
+                (p, if ink.is_empty() { "Nothing in the mirror!".into() } else { format!("On average {d:.0} mm from a perfect reflection.") })
+            }
+            Puzzle::Flash(_) => {
+                if ink.is_empty() {
+                    (0.0, "It was gone too soon!".into())
+                } else {
+                    let (shape, size) = over(&self.target(), &ink);
+                    let d = 100.0 * apart(&ink, &shape, size / 100.0) / size;
+                    let p = scale(d, pick(self.level, [2.5, 2.0, 1.6]), pick(self.level, [15.0, 12.5, 10.0]));
+                    (p, if p >= 75.0 { "What a memory! The real one is in grey." } else { "The real one is in grey." }.into())
+                }
+            }
+            Puzzle::Shapes => {
+                let (mut sum, mut best) = (0.0, (-1.0, ""));
+                for (i, (name, art)) in FOUR.iter().enumerate() {
+                    let p = in_part(i).map_or(0.0, |(_, l)| {
+                        let l = [l.clone()];
+                        let (shape, size) = over(&lines(art), &l);
+                        let (_, w, h) = bounds(&l);
+                        let (_, tw, th) = bounds(&shape);
+                        // Squashed shapes show more than the distance tells.
+                        let squash = 100.0 * ((w / h) / (tw / th)).ln().abs() * 0.12;
+                        let gap = if i == 3 { 0.0 } else { 100.0 * dist(l[0][0], l[0][l[0].len() - 1]) / size * 0.05 };
+                        let d = 100.0 * apart(&l, &shape, size / 120.0) / size + squash + gap;
+                        scale(d, pick(self.level, [1.8, 1.4, 1.1]), pick(self.level, [13.0, 10.0, 8.0]))
+                    });
+                    sum += p / 4.0;
+                    if p > best.0 {
+                        best = (p, name);
+                    }
+                    labels.push(((quarter(i).0, quarter(i).1 + 20.0), format!("{p:.0}")));
+                }
+                (sum, if best.0 > 0.0 { format!("Your {} was the best of them.", best.1) } else { "Each one in a single go!".into() })
+            }
+            Puzzle::Race { road, half } => {
+                let (at, end, crashes) = drive(road, *half, &self.strokes);
+                labels.extend(crashes.iter().map(|p| (*p, String::new())));
+                match (end, self.strokes.first()) {
+                    (Some(end), Some(first)) => {
+                        let ms = end - first[0].ms;
+                        let total = ms as f32 / 1000.0 + 2.0 * crashes.len() as f32;
+                        let p = scale(total, pick(self.level, [11.0, 9.0, 8.0]), pick(self.level, [60.0, 48.0, 40.0])).max(10.0);
+                        (p, match crashes.len() {
+                            0 => format!("{}, and never off the road!", seconds(ms)),
+                            1 => format!("{} + 1 crash = {total:.1}", seconds(ms)),
+                            n => format!("{} + {n} crashes = {total:.1}", seconds(ms)),
+                        })
+                    }
+                    _ => (at as f32 / road.len() as f32 * 30.0, "You did not reach the finish.".into()),
+                }
+            }
+            Puzzle::Mines { at, safe } => {
+                let hits: Vec<P> = ink.first().map_or(Vec::new(), |l| at.iter().copied().filter(|m| near(*m, l) <= MINE_R).collect());
+                labels.extend(hits.iter().map(|p| (*p, "BOOM!".to_string())));
+                let detour = ink.first().map_or(9.0, |l| length(l) / length(safe));
+                let p = if ink.is_empty() { 0.0 } else { (75.0 - 28.0 * hits.len() as f32).max(5.0) + 0.25 * scale(detour, 1.0, 1.8) };
+                (p, match hits.len() {
+                    0 if detour > 1.4 => "Safe! A shorter way brings more points.".into(),
+                    0 => "Safe and sound!".into(),
+                    1 => "BOOM! One mine.".into(),
+                    n => format!("BOOM! {n} mines."),
+                })
+            }
+            Puzzle::Coaster(tracks) => {
+                let (mut sum, mut worst) = (0.0, (f32::MAX, String::new()));
+                for (i, (t, a, b)) in tracks.iter().enumerate() {
+                    let got = in_part(i).and_then(|(s, _)| bumps::score(s, *a, *b, t, self.level));
+                    let p = got.as_ref().map_or(0.0, |g| (0.7 * g.straight + 0.3 * g.aim).max(5.0));
+                    sum += p / 2.0;
+                    labels.push(((MID.0, if i == 0 { 780.0 } else { 1360.0 }), format!("{p:.0}")));
+                    if p < worst.0 {
+                        worst = (p, got.map_or("One track is empty.".into(), |g| g.note));
+                    }
+                }
+                (sum, worst.1)
+            }
+            Puzzle::Slice(shapes) => {
+                let (mut sum, mut best) = (0.0, 0.0f32);
+                for (i, shape) in shapes.iter().enumerate() {
+                    let big = in_part(i).map_or(1.0, |(_, l)| cut(shape, l).first().copied().unwrap_or(1.0)) * 100.0;
+                    // More than two pieces are shared as fairly as can be.
+                    let p = scale((big - 50.0).abs(), 0.7, pick(self.level, [20.0, 15.0, 11.0]));
+                    sum += p / 3.0;
+                    best = best.max(100.0 - big.max(100.0 - big));
+                    labels.push(((SLICES[i].0 .0, SLICES[i].0 .1 + SLICES[i].1 / 2.0 + 55.0), format!("{:.0} : {:.0}", big, 100.0 - big)));
+                }
+                (sum, if best >= 49.0 { "One of those is as fair as it gets!" } else { "Would you take the smaller half?" }.into())
+            }
+            Puzzle::Stars(stars) => {
+                let (n, end) = chase(stars, self.star_r(), &self.strokes);
+                match (end, self.began) {
+                    (Some(end), began) => {
+                        let ms = end.saturating_sub(began.unwrap_or(end));
+                        let each = ms as f32 / 1000.0 / stars.len() as f32;
+                        (scale(each, pick(self.level, [0.9, 0.75, 0.6]), pick(self.level, [5.0, 3.8, 3.0])).max(10.0), format!("All {} stars in {}!", stars.len(), seconds(ms)))
+                    }
+                    _ => (30.0 * n as f32 / stars.len() as f32, format!("You got {n} of {} in order.", stars.len())),
+                }
+            }
+            Puzzle::Snail => {
+                let (n, hit) = ink.first().map_or((0.0, None), |l| rings(l));
+                labels.extend(hit.map(|p| (p, String::new())));
+                let p = (100.0 * (n / pick(self.level, [9.0, 13.0, 17.0])).powf(0.75)).min(100.0);
+                (p, if hit.is_some() { format!("{n:.1} rings, then... bump!") } else { format!("{n:.1} rings without a bump!") })
+            }
+            Puzzle::Twins(t) => {
+                let (mut sum, mut worst) = (0.0, (0.0f32, String::new()));
+                for (i, (a, b, _)) in t.iter().enumerate() {
+                    let want = dist(*a, *b);
+                    let off = in_part(i).map_or(100.0, |(_, l)| 100.0 * (dist(l[0], l[l.len() - 1]) - want) / want);
+                    sum += scale(off.abs(), 2.0, pick(self.level, [42.0, 32.0, 24.0])) / 3.0;
+                    let said = format!("{:.0}% too {}", off.abs(), if off > 0.0 { "long" } else { "short" });
+                    if off.abs() > worst.0.abs() {
+                        worst = (off, said.clone());
+                    }
+                    labels.push(((1010.0, t[i].2 .1 + 110.0), if in_part(i).is_none() { "missing".into() } else if off.abs() < 1.5 { "Perfect!".into() } else { said }));
+                }
+                (sum, if worst.0.abs() < 8.0 { "Hard to tell which twin is which!".into() } else { format!("The one furthest off was {}.", worst.1) })
+            }
+            Puzzle::Lasso { sheep, wolves, .. } => match ink.first() {
+                None => (0.0, "The rope never left your hand!".into()),
+                Some(l) => {
+                    let (s, w) = (sheep.iter().filter(|p| encloses(l, **p)).count(), wolves.iter().filter(|p| encloses(l, **p)).count());
+                    let secs = (self.strokes[0][l.len() - 1].ms - self.strokes[0][0].ms) as f32 / 1000.0;
+                    let all = s == sheep.len() && w == 0;
+                    let quick = if all { 0.3 * scale(secs, pick(self.level, [3.5, 3.0, 2.5]), pick(self.level, [16.0, 13.0, 10.0])) } else { 0.0 };
+                    let p = (70.0 * s as f32 / sheep.len() as f32 - 20.0 * w as f32).max(5.0) + quick;
+                    (p, if all {
+                        format!("Every sheep is safe, in {secs:.1} seconds!")
+                    } else if w > 0 {
+                        format!("{s} sheep and {w} {} in there. Uh-oh!", if w == 1 { "wolf" } else { "wolves" })
+                    } else {
+                        format!("{s} of {} sheep. Come back, the rest of you!", sheep.len())
+                    })
+                }
+            },
+            Puzzle::Blind(what) => (0.0, format!("It's {what}! Of course it is.")),
+        };
+        self.labels = labels;
+        self.hint.clear();
+        self.score = Some(Score { points: points.round() as i32, note });
+    }
+
+    /// A perfect go at it, for showing how the game works and for tests.
+    pub fn ideal(&self) -> Vec<Vec<P>> {
+        match &self.puzzle {
+            Puzzle::Ropes(r) => r.iter().map(|(a, b)| resample(&[*a, *b], 60)).collect(),
+            Puzzle::Mirror { .. } | Puzzle::Flash(_) => self.target(),
+            Puzzle::Shapes => FOUR.iter().enumerate().map(|(i, f)| placed(&lines(f.1), (quarter(i).0, quarter(i).1 + 20.0), 4.2).remove(0)).collect(),
+            Puzzle::Race { road, .. } => vec![road.clone()],
+            Puzzle::Mines { safe, .. } => vec![safe.clone()],
+            Puzzle::Coaster(t) => t.iter().map(|(t, a, b)| t.shape.path(t.want, *a, *b, t.height())).collect(),
+            Puzzle::Slice(shapes) => shapes.iter().map(|s| {
+                let ((x0, y0), w, h) = bounds(std::slice::from_ref(s));
+                let (mut lo, mut hi) = (x0, x0 + w);
+                let down = |x: f32| resample(&[(x, y0 - 30.0), (x, y0 + h + 30.0)], 80);
+                let left = |x: f32| {
+                    let n = 60 * 60;
+                    let inside = |i: &usize| encloses(s, (x0 + w * ((i % 60) as f32 + 0.5) / 60.0, y0 + h * ((i / 60) as f32 + 0.5) / 60.0));
+                    let all = (0..n).filter(inside).count() as f32;
+                    (0..n).filter(|i| x0 + w * ((i % 60) as f32 + 0.5) / 60.0 < x).filter(inside).count() as f32 / all
+                };
+                for _ in 0..12 {
+                    let mid = (lo + hi) / 2.0;
+                    if left(mid) < 0.5 { lo = mid } else { hi = mid }
+                }
+                down(lo)
+            }).collect(),
+            Puzzle::Stars(s) => vec![s.clone()],
+            Puzzle::Snail => vec![(0..=2000).map(|i| i as f32 / 2000.0).map(|t| {
+                let (sin, cos) = (t * 17.5 * TAU).sin_cos();
+                (MID.0 + cos * t * 570.0, MID.1 + sin * t * 570.0)
+            }).collect()],
+            Puzzle::Twins(t) => t.iter().map(|(a, b, c)| resample(&[*c, (c.0 + dist(*a, *b), c.1)], 40)).collect(),
+            Puzzle::Lasso { loop_, .. } => vec![loop_.clone()],
+            Puzzle::Blind(_) => lines(HALVES[4]).iter().chain(&half_mirrored(4)).map(|l| l.iter().map(|p| (MID.0 - 90.0 + p.0 * 8.0 + (p.1 * 0.11).sin() * 90.0, 420.0 + p.1 * 8.0 + (p.0 * 0.2).cos() * 60.0)).collect()).collect(),
+        }
+    }
+
+    /// The whole page, and how it was solved once it is over.
+    pub fn draw<S: Surface>(&self, s: &mut S, text: &Text) {
+        let over = self.over();
+        let grey = grey16(9);
+        match &self.puzzle {
+            Puzzle::Ropes(r) => for (a, b) in r {
+                for p in [a, b] {
+                    line(s, (p.0, p.1 + self.level.radius(Exercise::Dots) as f32), (p.0, p.1 + 150.0), 8, BLACK, 0);
+                    line(s, (p.0 - 40.0, p.1 + 150.0), (p.0 + 40.0, p.1 + 150.0), 8, BLACK, 0);
+                    dot(s, *p, Exercise::Dots, self.level);
+                }
+            },
+            Puzzle::Mirror { half, given_left } => {
+                line(s, (MID.0, 240.0), (MID.0, 1470.0), 4, BLACK, 18);
+                for l in half_at(*half, if *given_left { -1.0 } else { 1.0 }) {
+                    thick(s, &l, 7.0, BLACK);
+                }
+                if self.level == Level::Big && !over {
+                    for p in spread(&self.target(), 190.0) {
+                        disc(s, p, 6, BLACK);
+                    }
+                }
+                if over {
+                    for l in self.target() {
+                        thick(s, &l, 4.0, grey);
+                    }
+                }
+            }
+            Puzzle::Flash(_) => if self.looking {
+                for l in self.target() {
+                    thick(s, &l, 8.0, BLACK);
+                }
+            } else if over && !self.strokes.is_empty() {
+                for l in self::over(&self.target(), &points_of(&self.strokes)).0 {
+                    thick(s, &l, 4.0, grey);
+                }
+            },
+            Puzzle::Shapes => for (i, (name, art)) in FOUR.iter().enumerate() {
+                let c = quarter(i);
+                text.centred(s, c.0 as i32 + 30, c.1 as i32 - 240, name, 60.0, BLACK);
+                for l in placed(&lines(art), (c.0 - text.width(name, 60.0) as f32 / 2.0 - 30.0, c.1 - 258.0), 0.5) {
+                    thick(s, &l, 4.0, BLACK);
+                }
+                if let Some(j) = self.part.iter().position(|p| *p == i).filter(|_| over) {
+                    let ink = points_of(&self.strokes[j..=j]);
+                    for l in self::over(&lines(art), &ink).0 {
+                        thick(s, &l, 4.0, grey);
+                    }
+                }
+            },
+            Puzzle::Race { road, half } => {
+                let (a, b) = (road[0], road[road.len() - 1]);
+                for (w, colour) in [(half + 7.0, BLACK), (*half, WHITE)] {
+                    for p in road {
+                        ball(s, *p, w, colour);
+                    }
+                }
+                disc(s, a, 14, BLACK);
+                text.centred(s, a.0 as i32, (a.1 - half) as i32 - 25, "START", 46.0, BLACK);
+                // The finish: two columns of squares across the road.
+                let (n, step) = (8, half / 4.0);
+                for i in 0..n * 2 {
+                    if (i % 2 + i / 2) % 2 == 0 {
+                        s.fill(Rect::new((b.0 - step + (i % 2) as f32 * step) as i32, (b.1 - half + (i / 2) as f32 * step) as i32, step as i32 + 1, step as i32 + 1), BLACK);
+                    }
+                }
+            }
+            Puzzle::Mines { at, safe } => {
+                ball(s, START, 34.0, BLACK);
+                text.draw(s, START.0 as i32 + 55, START.1 as i32 + 20, "START", 54.0, BLACK);
+                line(s, (FLAG.0, FLAG.1 + 40.0), (FLAG.0, FLAG.1 - 66.0), 6, BLACK, 0);
+                fill(s, &[vec![(FLAG.0, FLAG.1 - 66.0), (FLAG.0 + 84.0, FLAG.1 - 34.0), (FLAG.0, FLAG.1 - 4.0)]], BLACK);
+                if self.looking || over {
+                    for m in at {
+                        picture(s, MINE, *m, 2.0 * MINE_R);
+                    }
+                }
+                if over && self.labels.len() > 0 {
+                    path(s, safe, 3, grey, false);
+                }
+            }
+            Puzzle::Coaster(tracks) => for (i, (t, a, b)) in tracks.iter().enumerate() {
+                let base = if i == 0 { 680.0 } else { 1260.0 };
+                line(s, (90.0, base), (SCREEN_W as f32 - 90.0, base), 2, BLACK, 0);
+                line(s, (90.0, base - t.unit), (SCREEN_W as f32 - 90.0, base - t.unit), 2, BLACK, 12);
+                let label = format!("Fit {} {}", t.want, t.shape.name());
+                text.draw(s, 90, (base - t.unit) as i32 - 110, &label, 84.0, BLACK);
+                // What one looks like, but not how wide to make it.
+                let (x, y) = (90.0 + text.width(&label, 84.0) as f32 + 60.0, base - t.unit - 110.0 - if t.shape == Shape::Bowls { 60.0 } else { 0.0 });
+                path(s, &t.shape.path(2, (x, y), (x + 150.0, y), 60.0), 4, BLACK, false);
+                for p in [a, b] {
+                    dot(s, *p, Exercise::Bumps, self.level);
+                }
+            },
+            Puzzle::Slice(shapes) => for shape in shapes {
+                let mut l = shape.clone();
+                l.push(l[0]);
+                thick(s, &l, 9.0, BLACK);
+            },
+            Puzzle::Stars(stars) => for (i, p) in stars.iter().enumerate() {
+                let r = self.star_r();
+                fill(s, &[spikes(*p, r + 14.0, 5, 0.62)], BLACK);
+                fill(s, &[spikes(*p, r + 4.0, 5, 0.62)], WHITE);
+                let px = r * 1.15;
+                text.centred(s, p.0 as i32, (p.1 + px * 0.33) as i32, &(i + 1).to_string(), px, BLACK);
+            },
+            Puzzle::Snail => {
+                for i in 0..720 {
+                    let (sin, cos) = (i as f32 / 360.0 * PI).sin_cos();
+                    if i / 6 % 2 == 0 {
+                        ball(s, (MID.0 + cos * (SNAIL_R + 6.0), MID.1 + sin * (SNAIL_R + 6.0)), 4.0, BLACK);
+                    }
+                }
+                ball(s, MID, 13.0, BLACK);
+            }
+            Puzzle::Twins(t) => for (i, (a, b, c)) in t.iter().enumerate() {
+                thick(s, &[*a, *b], 9.0, BLACK);
+                disc(s, *c, 13, BLACK);
+                if i < 2 {
+                    line(s, (90.0, c.1 + 210.0), (SCREEN_W as f32 - 90.0, c.1 + 210.0), 2, BLACK, 10);
+                }
+            },
+            Puzzle::Lasso { sheep, wolves, .. } => {
+                for p in sheep {
+                    picture(s, SHEEP, *p, 142.0);
+                }
+                for p in wolves {
+                    picture(s, WOLF, *p, 124.0);
+                }
+            }
+            Puzzle::Blind(_) => if !over {
+                text.centred(s, MID.0 as i32, 330, &self.hint, text.fit(&self.hint, 100.0, 1224), BLACK);
+            },
+        }
+        for w in self.strokes.iter().flat_map(|l| l.windows(2)) {
+            line(s, w[0].at, w[1].at, 5, BLACK, 0);
+        }
+        if !over {
+            return;
+        }
+        if let (Puzzle::Lasso { .. }, Some(l)) = (&self.puzzle, self.strokes.first()) {
+            line(s, l[0].at, l[l.len() - 1].at, 4, BLACK, 14);
+        }
+        if let Puzzle::Twins(t) = &self.puzzle {
+            for (a, b, c) in t {
+                // Where a twin of the right length would end.
+                let l = self.strokes.iter().map(|l| (l[0].at, l[l.len() - 1].at)).map(|(p, q)| if dist(p, *c) <= dist(q, *c) { (p, q) } else { (q, p) }).min_by(|x, y| dist(x.0, *c).total_cmp(&dist(y.0, *c)));
+                let Some((p, q)) = l.filter(|l| dist(l.0, *c) < 200.0) else { continue };
+                let (k, d) = (dist(*a, *b) / dist(p, q).max(1.0), dist(p, q).max(1.0));
+                let (e, n) = ((p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k), ((q.1 - p.1) / d * 40.0, (p.0 - q.0) / d * 40.0));
+                line(s, (e.0 - n.0, e.1 - n.1), (e.0 + n.0, e.1 + n.1), 5, grey, 0);
+            }
+        }
+        for (p, label) in &self.labels {
+            match self.mini {
+                Mini::Mines => {
+                    fill(s, &[spikes(*p, 120.0, 11, 0.6)], BLACK);
+                    fill(s, &[spikes(*p, 104.0, 11, 0.6)], WHITE);
+                    text.centred(s, p.0 as i32, p.1 as i32 + 16, label, 48.0, BLACK);
+                }
+                Mini::Race | Mini::Snail => {
+                    fill(s, &[spikes(*p, 46.0, 8, 0.5)], BLACK);
+                    fill(s, &[spikes(*p, 30.0, 8, 0.5)], WHITE);
+                }
+                _ => {
+                    // On white, so that it can be read over a drawing.
+                    let w = text.width(label, 64.0);
+                    s.fill(Rect::new(p.0 as i32 - w / 2 - 12, p.1 as i32 - 54, w + 24, 72), WHITE);
+                    text.centred(s, p.0 as i32, p.1 as i32, label, 64.0, BLACK);
+                }
+            }
+        }
+    }
+
+    pub fn hint(&self) -> &str {
+        &self.hint
+    }
+
+    /// The turn as a line of JSON without its braces, to tune the scoring from.
+    pub fn log(&self) -> String {
+        let t0 = self.strokes.first().map_or(0, |s| s[0].ms);
+        let strokes: Vec<String> = self.strokes.iter().map(|s| {
+            let pts: Vec<String> = s.iter().map(|p| format!("[{:.1},{:.1},{}]", p.at.0, p.at.1, p.ms - t0)).collect();
+            format!("[{}]", pts.join(","))
+        }).collect();
+        let score = self.score.as_ref();
+        format!(
+            "\"mini\":\"{:?}\",\"level\":\"{:?}\",\"points\":{},\"note\":{:?},\"waited\":{},\"xyt\":[{}]",
+            self.mini, self.level, score.map_or(0, |s| s.points), score.map_or("", |s| &s.note), t0.saturating_sub(self.began.unwrap_or(t0)), strokes.join(",")
+        )
+    }
+}
+
+fn half_at(i: usize, side: f32) -> Vec<Vec<P>> {
+    lines(HALVES[i]).into_iter().map(|l| l.into_iter().map(|p| (MID.0 + side * p.0 * 11.6, 290.0 + p.1 * 11.6)).collect()).collect()
+}
+
+fn half_mirrored(i: usize) -> Vec<Vec<P>> {
+    lines(HALVES[i]).into_iter().map(|l| l.into_iter().map(|p| (-p.0, p.1)).collect()).collect()
+}
+
+/// What to say about a number of points.
+pub fn cheer(points: i32) -> &'static str {
+    match points {
+        95.. => "PERFECT!",
+        85.. => "WOW!",
+        70.. => "Brilliant!",
+        50.. => "Nice one!",
+        30.. => "Not bad!",
+        _ => "Good try!",
+    }
+}
+
+/// A page with a perfect go on it, to show how the game works.
+pub fn demo(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
+    let mut t = Turn::new(mini, level, hand, rng);
+    let secret = t.looking;
+    t.looking = false;
+    t.strokes = t.ideal().into_iter().map(|l| l.into_iter().map(|at| Sample { at, pressure: 1, ms: 0 }).collect()).collect();
+    if secret {
+        // Shown together with what is to be remembered.
+        t.looking = mini == Mini::Mines;
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays `t` with these lines at a speed in pixels a second.
+    fn play(t: &mut Turn, l: Vec<Vec<P>>, speed: f32) -> Score {
+        if t.look_ms().is_some() {
+            assert!(!t.drawing());
+            t.hide();
+        }
+        t.shown(1000);
+        let mut now = 1500.0;
+        for l in l {
+            let fine = if l.len() > 1 { resample(&l, (length(&l) / 6.0) as usize + 2) } else { l };
+            let stroke = fine.iter().map(|p| {
+                now += 6.0 / speed * 1000.0;
+                Sample { at: *p, pressure: 1, ms: now as u64 }
+            }).collect();
+            assert_ne!(t.stroke(stroke), Step::Again, "{:?}: {}", t.mini, t.hint);
+        }
+        if !t.over() {
+            t.finish();
+        }
+        t.score.clone().unwrap()
+    }
+
+    #[test]
+    fn a_perfect_go_gets_nearly_everything_and_a_shaky_one_less() {
+        for mini in Mini::ALL.into_iter().filter(|m| *m != Mini::Blind) {
+            for seed in 1..25 {
+                let level = Level::ALL[seed % 3];
+                let hand = if seed % 2 == 0 { Hand::Left } else { Hand::Right };
+                let new = || Turn::new(mini, level, hand, &mut Rng::new(seed as u64 * 7919));
+                let mut t = new();
+                let ideal = t.ideal();
+                for p in ideal.iter().flatten() {
+                    assert!(p.0 > 40.0 && p.0 < 1364.0 && p.1 > 200.0 && p.1 < 1500.0, "{mini:?} {p:?}");
+                }
+                let good = play(&mut t, ideal.clone(), 1400.0);
+                assert!(good.points >= 88 && good.points <= 100, "{mini:?} {level:?} {seed}: {good:?}");
+                // The same, drawn by a shaky and slower hand.
+                let mut t = new();
+                let shaky = ideal.iter().map(|l| {
+                    let l = resample(l, (length(l) / 6.0) as usize + 2);
+                    l.iter().enumerate().map(|(i, p)| (p.0 + 26.0 * (i as f32 * 0.05).sin(), p.1 + 30.0 * (i as f32 * 0.037).sin() + i as f32 / l.len() as f32 * 25.0)).collect()
+                }).collect();
+                let bad = play(&mut t, shaky, 350.0);
+                // A careful walk past the mines may take its time.
+                assert!((bad.points < good.points || mini == Mini::Mines) && bad.points >= 3, "{mini:?} {level:?} {seed}: {good:?} {bad:?}");
+            }
+        }
+    }
+    #[test]
+    fn nothing_drawn_is_no_disaster() {
+        for mini in Mini::ALL {
+            let mut t = Turn::new(mini, Level::Big, Hand::Right, &mut Rng::new(77));
+            t.finish();
+            assert_eq!(t.score.as_ref().unwrap().points, 0, "{mini:?}");
+            t.draw(&mut crate::fb::MemSurface::new(), &Text::default());
+            assert!(t.log().contains("xyt"));
+        }
+    }
+    #[test]
+    fn a_straight_dash_through_the_minefield_goes_boom() {
+        let mut t = Turn::new(Mini::Mines, Level::Big, Hand::Right, &mut Rng::new(5));
+        let s = play(&mut t, vec![vec![START, FLAG]], 900.0);
+        assert!(s.note.starts_with("BOOM") && s.points < 60, "{s:?}");
+    }
+    #[test]
+    fn leaving_the_road_costs_and_short_cuts_do_not_count() {
+        let new = || Turn::new(Mini::Race, Level::Medium, Hand::Right, &mut Rng::new(5));
+        let road = new().ideal().remove(0);
+        let clean = play(&mut new(), vec![road.clone()], 400.0);
+        let mut wild = road.clone();
+        for p in &mut wild[100..110] {
+            p.1 += 70.0;
+        }
+        let crashed = play(&mut new(), vec![wild], 400.0);
+        assert!(crashed.note.contains("1 crash") && crashed.points < clean.points, "{clean:?} {crashed:?}");
+        let (a, b) = (road[0], road[road.len() - 1]);
+        assert!(play(&mut new(), vec![vec![a, b]], 400.0).note.contains("did not reach"));
+        // Lifting the pen on the way is fine.
+        assert!(play(&mut new(), vec![road[..200].to_vec(), road[200..].to_vec()], 400.0).note.contains("never off"));
+    }
+    #[test]
+    fn the_snail_stops_where_it_bumps() {
+        let spiral = |n: f32| -> Vec<P> { (0..=1000).map(|i| i as f32 / 1000.0).map(|t| ((t * n * TAU).sin_cos(), t * 500.0)).map(|((s, c), r)| (MID.0 + c * r, MID.1 + s * r)).collect() };
+        let (n, hit) = rings(&spiral(6.0));
+        assert!((n - 6.0).abs() < 0.4 && hit.is_none(), "{n}");
+        let mut bump = spiral(6.0);
+        bump.push(MID);
+        let (n, hit) = rings(&bump);
+        assert!((n - 6.0).abs() < 0.6 && hit.is_some(), "{n} {hit:?}");
+    }
+    #[test]
+    fn halves_add_up() {
+        // As large as on the page.
+        let round = &placed(&lines(FOOD[0]), MID, 4.8)[0];
+        let half = cut(round, &[(MID.0, MID.1 - 260.0), (MID.0, MID.1 + 260.0)]);
+        assert!(half.len() == 2 && (half[0] - 0.5).abs() < 0.01, "{half:?}");
+        assert_eq!(cut(round, &[(MID.0, MID.1 - 100.0), (MID.0, MID.1 + 100.0)]).len(), 1);
+    }
+    #[test]
+    fn one_go_for_each_part() {
+        let mut t = Turn::new(Mini::Slice, Level::Big, Hand::Right, &mut Rng::new(5));
+        t.shown(0);
+        let s = |l: &[P]| l.iter().map(|at| Sample { at: *at, pressure: 1, ms: 0 }).collect::<Vec<_>>();
+        let cuts = t.ideal();
+        assert_eq!(t.stroke(s(&cuts[1])), Step::More);
+        assert_eq!(t.stroke(s(&cuts[1])), Step::Again);
+        assert_eq!(t.stroke(s(&cuts[0])), Step::More);
+        assert_eq!(t.stroke(s(&cuts[2])), Step::Over);
+    }
+    #[test]
+    fn the_clock_runs_only_while_drawing() {
+        let mut t = Turn::new(Mini::Flash, Level::Small, Hand::Right, &mut Rng::new(5));
+        t.shown(1000);
+        assert!(t.left(2000).is_none());
+        t.hide();
+        t.shown(4000);
+        t.shown(9000);
+        assert_eq!((t.left(14_000), t.left(99_000)), (Some(30_000), Some(0)));
+    }
+}

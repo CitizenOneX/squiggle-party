@@ -28,11 +28,23 @@ impl Rng {
         Rng(seed | 1)
     }
     /// 0 up to but not including 1.
-    fn next(&mut self) -> f32 {
+    pub fn next(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+    pub fn between(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.next()
+    }
+    /// 0 up to but not including `n`.
+    pub fn below(&mut self, n: usize) -> usize {
+        ((self.next() * n as f32) as usize).min(n.saturating_sub(1))
+    }
+    pub fn shuffle<T>(&mut self, v: &mut [T]) {
+        for i in (1..v.len()).rev() {
+            v.swap(i, self.below(i + 1));
+        }
     }
 }
 
@@ -149,7 +161,7 @@ fn inside(r: Rect, x: i32, y: i32) -> bool {
 }
 
 /// A line of square dabs; `dash` is the length of dashes and gaps (0: solid).
-fn line<S: Surface>(s: &mut S, a: P, b: P, w: i32, colour: u16, dash: i32) {
+pub(crate) fn line<S: Surface>(s: &mut S, a: P, b: P, w: i32, colour: u16, dash: i32) {
     let n = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().max(1.0) as i32;
     for i in (0..=n).filter(|i| dash == 0 || i / dash % 2 == 0) {
         let t = i as f32 / n as f32;
@@ -158,7 +170,7 @@ fn line<S: Surface>(s: &mut S, a: P, b: P, w: i32, colour: u16, dash: i32) {
     }
 }
 
-fn disc<S: Surface>(s: &mut S, c: P, r: i32, colour: u16) {
+pub(crate) fn disc<S: Surface>(s: &mut S, c: P, r: i32, colour: u16) {
     for dy in -r..=r {
         let half = ((r * r - dy * dy) as f32).sqrt() as i32;
         s.fill(Rect::new(c.0 as i32 - half, c.1 as i32 + dy, 2 * half + 1, 1), colour);
@@ -166,7 +178,7 @@ fn disc<S: Surface>(s: &mut S, c: P, r: i32, colour: u16) {
 }
 
 /// Three stars in a row centred on (cx, cy), `n` of them filled.
-fn stars<S: Surface>(s: &mut S, cx: i32, cy: i32, r: i32, n: usize) {
+pub(crate) fn stars<S: Surface>(s: &mut S, cx: i32, cy: i32, r: i32, n: usize) {
     for i in 0..3 {
         let c = (cx as f32 + (i as f32 - 1.0) * r as f32 * 2.2, cy as f32);
         let tip = |k: usize| {
@@ -189,7 +201,7 @@ fn stars<S: Surface>(s: &mut S, cx: i32, cy: i32, r: i32, n: usize) {
 }
 
 /// One end of a line: a target to land in, or at the small size a point.
-fn dot<S: Surface>(s: &mut S, c: P, exercise: Exercise, level: Level) {
+pub(crate) fn dot<S: Surface>(s: &mut S, c: P, exercise: Exercise, level: Level) {
     let r = level.radius(exercise);
     if r < 10 {
         return disc(s, c, r, BLACK);
@@ -209,7 +221,7 @@ const NOW_FIT: &str = "Now fill the empty track, in one go.";
 const NO_LIFTING: &str = "Keep the pen down all the way to the other dot.";
 
 /// A path as dots to follow, or joined up.
-fn path<S: Surface>(s: &mut S, pts: &[P], w: i32, colour: u16, dotted: bool) {
+pub(crate) fn path<S: Surface>(s: &mut S, pts: &[P], w: i32, colour: u16, dotted: bool) {
     let mut since = f32::MAX;
     for p in pts.windows(2) {
         if !dotted {
@@ -249,7 +261,7 @@ impl Game {
     /// Without players, one right-handed player without a name.
     pub fn new(seed: u64, mut players: Vec<Player>, history: Vec<Played>) -> Self {
         if players.is_empty() {
-            players.push(Player { name: String::new(), hand: Hand::Right });
+            players.push(Player::new("", Hand::Right));
         }
         players.truncate(MOST);
         let player = (players.len() == 1).then_some(0);
@@ -274,9 +286,14 @@ impl Game {
         self.player.map_or("", |i| &self.players[i].name)
     }
 
+    /// What the player's games are filed under.
+    pub fn player_id(&self) -> &str {
+        self.player.map_or("", |i| &self.players[i].id)
+    }
+
     /// Games like the one being chosen or played, for comparing.
     fn like(&self, level: Level) -> impl Iterator<Item = &Played> {
-        let like = self.exercise.map(|exercise| Played { player: self.player_name().to_string(), hand: self.hand, exercise, level, stars: 0, first: 0 });
+        let like = self.exercise.map(|exercise| Played { player: self.player_id().to_string(), hand: self.hand, exercise, level, stars: 0, first: 0 });
         self.history.iter().filter(move |g| like.as_ref().is_some_and(|l| l.like(g)))
     }
 
@@ -286,7 +303,7 @@ impl Game {
         self.best_before = self.like(level).map(|g| g.first).max();
         let stars = self.rounds.iter().filter_map(|r| r.best.as_ref()).map(|(_, b)| b.stars()).sum();
         let first = self.rounds.iter().filter(|r| r.first.as_ref().is_some_and(|f| f.stars() == 3)).count();
-        self.history.push(Played { player: self.player_name().to_string(), hand: self.hand, exercise, level, stars, first });
+        self.history.push(Played { player: self.player_id().to_string(), hand: self.hand, exercise, level, stars, first });
     }
 
     /// The finished games, for the caller to keep the new ones.
@@ -461,7 +478,7 @@ impl Game {
 
     pub fn draw<S: Surface>(&self, s: &mut S) {
         s.fill(Rect::new(0, 0, SCREEN_W, SCREEN_H), WHITE);
-        self.button(s, QUIT, "Quit");
+        self.button(s, QUIT, "Home");
         let Some(player) = self.player else {
             self.text.draw(s, 90, 260, "Who is drawing?", 90.0, BLACK);
             for (i, p) in self.players.iter().enumerate() {

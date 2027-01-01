@@ -2,11 +2,13 @@
 //! to the screen. Start it with tools/launch, which puts the tablet's own
 //! interface away and brings it back afterwards.
 
+use linedraw::app::{Act, App};
 use linedraw::chord::Hold;
 use linedraw::device::*;
 use linedraw::fb::*;
-use linedraw::game::{ink, Game, Tap};
-use linedraw::players::{history, players};
+use linedraw::game::{ink, Game};
+use linedraw::party::read_scores;
+use linedraw::players::{history, players, read_profiles};
 use linedraw::score::Sample;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -16,11 +18,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Every scored stroke is added here, to tune the scoring from real lines.
 const STROKES: &str = "/home/root/linedraw/strokes.jsonl";
-/// Who plays (see players.example), and every finished game.
+/// The same for the mini-games of a party.
+const PARTY: &str = "/home/root/linedraw/party.jsonl";
+/// Who plays. Made on the tablet; `PLAYERS` (see players.example) is only
+/// read for the first ones, as long as there are no profiles.
+const PROFILES: &str = "/home/root/linedraw/profiles";
 const PLAYERS: &str = "/home/root/linedraw/players";
+/// Every turn of a party, and every finished practice game.
+const SCORES: &str = "/home/root/linedraw/scores";
 const GAMES: &str = "/home/root/linedraw/games";
 /// Left alone this long, the game ends, so the tablet can sleep again.
-const IDLE: Duration = Duration::from_secs(600);
+const IDLE: Duration = Duration::from_secs(1200);
 /// A finger counts only this long after the pen was last near the screen:
 /// before that it is probably the drawing hand.
 const PALM: Duration = Duration::from_millis(700);
@@ -74,34 +82,80 @@ fn keep(g: &Game) -> io::Result<()> {
     };
     let text = format!(
         "{{\"at\":{at},\"player\":{:?},\"hand\":\"{}\",\"game\":\"{exercise:?}\",\"level\":\"{level:?}\",\"try\":{},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"stars\":{},\"bow\":[{:.2},{:.2}],\"wobble\":{:.2},\"over\":{:.2},{ride}\"xypt\":[{}]}}\n",
-        g.player_name(), g.hand.name(), r.tries, r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.stars(), s.bow.0, s.bow.1, s.wobble, s.over, pts.join(",")
+        g.player_id(), g.hand.name(), r.tries, r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.stars(), s.bow.0, s.bow.1, s.wobble, s.over, pts.join(",")
     );
     OpenOptions::new().create(true).append(true).open(STROKES)?.write_all(text.as_bytes())
 }
 
-/// What to do once the panel has finished showing something.
+/// What a refresh of the whole panel was for.
 #[derive(Clone, Copy, PartialEq)]
 enum Then {
-    /// A ghost line's dots are on view: give the player this long (ms).
-    Look(u64),
-    /// The panel is black, and the dots are gone: show the empty page.
-    Blank,
+    /// The page is on view, which may start a clock.
+    Shown,
+    /// The panel is black, and what was there is gone: show the page.
+    Page,
 }
 
-/// Draws the game without waiting for the panel, so that no pen movement is
-/// missed meanwhile. Returns what is to follow, if anything is.
-fn show(fb: &mut Framebuffer, g: &Game, mode: UpdateMode) -> io::Result<Option<(u32, Then)>> {
-    g.draw(fb);
-    let marker = fb.update(Rect::SCREEN, Waveform::Gc16, mode)?;
-    Ok(g.look_ms().map(|ms| (marker, Then::Look(ms))))
+fn add(path: &str, text: &str) {
+    if let Err(e) = OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(text.as_bytes())) {
+        eprintln!("linedraw: {path}: {e}");
+    }
 }
 
-/// All black first. A plain refresh leaves a faint trace of the dots, as
-/// their pixels were dark and the rest were not; this way every pixel has
-/// just been dark.
-fn blacken(fb: &mut Framebuffer) -> io::Result<Option<(u32, Then)>> {
-    fb.fill(Rect::SCREEN, BLACK);
-    Ok(Some((fb.update(Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)?, Then::Blank)))
+/// Write down whatever the last event brought.
+fn save(a: &mut App) {
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    for game in a.take_games() {
+        add(GAMES, &game.to_line(at));
+    }
+    let (scores, strokes) = a.take_party();
+    for l in scores {
+        add(SCORES, &format!("{at}\t{l}\n"));
+    }
+    for l in strokes {
+        add(PARTY, &format!("{{\"at\":{at},{l}}}\n"));
+    }
+    if let Some(text) = a.take_profiles() {
+        // Under another name first, so that a flat battery cannot leave half a file.
+        let new = format!("{PROFILES}.new");
+        let done = File::create(&new).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&new, PROFILES));
+        if let Err(e) = done {
+            eprintln!("linedraw: {PROFILES}: {e}");
+        }
+    }
+}
+
+/// Puts on the panel what an event led to, without waiting for it, so that
+/// no pen movement is missed meanwhile. Returns a refresh to wait for.
+fn show(fb: &mut Framebuffer, a: &App, act: Act, now: u64) -> io::Result<Option<(u32, Then)>> {
+    let whole = |fb: &mut Framebuffer, mode| Ok(Some((fb.update(Rect::SCREEN, Waveform::Gc16, mode)?, Then::Shown)));
+    match act {
+        Act::Full => {
+            a.draw(fb, now);
+            whole(fb, UpdateMode::Full)
+        }
+        Act::Part => {
+            a.draw(fb, now);
+            whole(fb, UpdateMode::Partial)
+        }
+        // A plain refresh leaves a faint trace of what was there, as its
+        // pixels were dark and the rest were not; this way every pixel has
+        // just been dark.
+        Act::Blank => {
+            fb.fill(Rect::SCREEN, BLACK);
+            Ok(Some((fb.update(Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)?, Then::Page)))
+        }
+        Act::Fast(r) | Act::Ink(r) => {
+            if matches!(act, Act::Fast(_)) {
+                a.draw(fb, now);
+            }
+            if let Some(r) = r.clipped() {
+                fb.update(r, Waveform::A2, UpdateMode::Partial)?;
+            }
+            Ok(None)
+        }
+        Act::None | Act::TakeStroke | Act::Quit => Ok(None),
+    }
 }
 
 /// Whether the pen's tip is down now, and where the pen is. For when events
@@ -132,7 +186,11 @@ fn run() -> io::Result<&'static str> {
     let now = || began.elapsed().as_millis() as u64;
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let read = |path| std::fs::read_to_string(path).unwrap_or_default();
-    let mut g = Game::new(seed, players(&read(PLAYERS)), history(&read(GAMES)));
+    let mut people = read_profiles(&read(PROFILES));
+    if people.is_empty() {
+        people = players(&read(PLAYERS));
+    }
+    let mut a = App::new(seed, people, history(&read(GAMES)), read_scores(&read(SCORES)));
     // A thread waits for the panel, and says which refresh is finished.
     let (mut panel, mut done) = UnixStream::pair()?;
     let (ask, asked) = std::sync::mpsc::channel::<u32>();
@@ -146,7 +204,7 @@ fn run() -> io::Result<&'static str> {
             }
         }
     });
-    let mut next = show(&mut fb, &g, UpdateMode::Full)?;
+    let mut next = show(&mut fb, &a, Act::Full, now())?;
     let mut waiting_for = None;
 
     let mut hold = Hold::default();
@@ -157,7 +215,7 @@ fn run() -> io::Result<&'static str> {
     let mut pen_tap: Option<(i32, i32)> = None;
     // A pen put down when there is nothing to draw does nothing until it is lifted.
     let mut waiting = false;
-    let mut hide_at: Option<Instant> = None;
+    let mut wake_at: Option<Instant> = None;
     let (mut slot, mut finger, mut finger_ok) = (0, (0, 0), false);
     loop {
         if let Some((marker, _)) = next.filter(|_| waiting_for != next.map(|n| n.0)) {
@@ -165,17 +223,26 @@ fn run() -> io::Result<&'static str> {
             let _ = ask.send(marker);
         }
         let mut fds = [pen.as_raw_fd(), touch.as_raw_fd(), keys.as_raw_fd(), panel.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-        let wait = match hide_at {
+        let wait = match wake_at {
             _ if hold.timing() => Duration::from_millis(50),
             // Rounded up, so as not to wake a moment early and spin.
             Some(t) => t.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
             None => IDLE,
         };
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 4, wait.as_millis() as i32) };
-        if hide_at.is_some_and(|t| Instant::now() >= t) {
-            hide_at = None;
-            g.hide();
-            next = blacken(&mut fb)?;
+        if wake_at.is_some_and(|t| Instant::now() >= t) {
+            let busy = stroke.is_some();
+            let mut act = a.tick(&mut fb, now(), busy);
+            if act == Act::TakeStroke {
+                act = a.time_up(stroke.take().unwrap_or_default());
+                waiting = tip;
+            }
+            save(&mut a);
+            let then = show(&mut fb, &a, act, now())?;
+            // After a refresh of everything, the next moment counts from
+            // when that can be seen.
+            wake_at = if then.is_some() { None } else { a.wake(now()).map(|ms| Instant::now() + Duration::from_millis(ms)) };
+            next = then.or(next);
         }
         if hold.done(now()) {
             return Ok("buttons");
@@ -198,16 +265,16 @@ fn run() -> io::Result<&'static str> {
             // Anything else shown since has replaced what was to follow.
             if let Some((_, then)) = next.filter(|n| n.0 == u32::from_le_bytes(marker)) {
                 next = None;
-                match then {
-                    Then::Look(ms) => hide_at = Some(Instant::now() + Duration::from_millis(ms)),
-                    Then::Blank => {
-                        g.draw(&mut fb);
-                        // A line begun meanwhile.
-                        for w in stroke.iter().flat_map(|s| s.windows(2)) {
-                            ink(&mut fb, w[0].at, w[1].at);
-                        }
-                        fb.update(Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)?;
+                if then == Then::Page {
+                    a.draw(&mut fb, now());
+                    // A line begun meanwhile.
+                    for w in stroke.iter().flat_map(|s| s.windows(2)) {
+                        ink(&mut fb, w[0].at, w[1].at);
                     }
+                    next = Some((fb.update(Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)?, Then::Shown));
+                } else {
+                    a.shown(now());
+                    wake_at = a.wake(now()).map(|ms| Instant::now() + Duration::from_millis(ms));
                 }
             }
         }
@@ -254,15 +321,14 @@ fn run() -> io::Result<&'static str> {
                             }));
                         } else if waiting {
                             // Ignored until lifted.
-                        } else if pen_tap.is_none() && g.on_button(px.0, px.1) {
+                        } else if pen_tap.is_none() && a.on_button(px.0, px.1) {
                             pen_tap = Some(px);
-                        } else if pen_tap.is_none() && g.drawing() && stroke.is_none() {
+                        } else if pen_tap.is_none() && a.drawing() && stroke.is_none() {
                             stroke = Some(vec![Sample { at, pressure, ms: now() }]);
-                        } else if pen_tap.is_none() && stroke.is_none() && g.look_ms().is_some() {
+                        } else if pen_tap.is_none() && stroke.is_none() && a.start_early() {
                             // Ready before the dots have gone: they go now.
-                            g.start_early();
-                            hide_at = None;
-                            next = blacken(&mut fb)?;
+                            wake_at = None;
+                            next = show(&mut fb, &a, Act::Blank, now())?;
                             stroke = Some(vec![Sample { at, pressure, ms: now() }]);
                         } else if pen_tap.is_none() && stroke.is_none() {
                             waiting = true;
@@ -273,17 +339,25 @@ fn run() -> io::Result<&'static str> {
             }
             pen_seen = Some(Instant::now());
             // While the panel goes black there is no ink to show yet.
-            let black = next.is_some_and(|n| n.1 == Then::Blank);
+            let black = next.is_some_and(|n| n.1 == Then::Page);
             if let Some(r) = dirty.and_then(Rect::clipped).filter(|_| !black) {
                 fb.update(r, Waveform::A2, UpdateMode::Partial)?;
             }
             if lifted {
-                if g.stroke(stroke.take().unwrap_or_default()) {
-                    if let Err(e) = keep(&g) {
+                let scored = |a: &App| a.practice().and_then(|g| g.rounds.get(g.at)).is_some_and(|r| r.done.is_some());
+                let before = scored(&a);
+                let act = a.stroke(stroke.take().unwrap_or_default());
+                if let Some(g) = a.practice().filter(|_| !before && scored(&a)) {
+                    if let Err(e) = keep(g) {
                         eprintln!("linedraw: {STROKES}: {e}");
                     }
                 }
-                next = show(&mut fb, &g, UpdateMode::Partial)?;
+                save(&mut a);
+                let then = show(&mut fb, &a, act, now())?;
+                if then.is_some() {
+                    wake_at = None;
+                }
+                next = then.or(next);
             }
         }
         if fds[1].revents != 0 {
@@ -304,23 +378,16 @@ fn run() -> io::Result<&'static str> {
             }
         }
         if let Some((x, y)) = tapped {
-            let games = g.history().len();
-            match g.tap(x, y) {
-                Tap::Quit => return Ok("quit"),
-                // A full refresh clears what fast ink leaves behind.
-                Tap::Redraw => {
-                    hide_at = None;
-                    next = show(&mut fb, &g, UpdateMode::Full)?;
-                }
-                Tap::Nothing => {}
+            let act = a.tap(x, y);
+            save(&mut a);
+            if act == Act::Quit {
+                return Ok("quit");
             }
-            for game in &g.history()[games..] {
-                let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let done = OpenOptions::new().create(true).append(true).open(GAMES).and_then(|mut f| f.write_all(game.to_line(at).as_bytes()));
-                if let Err(e) = done {
-                    eprintln!("linedraw: {GAMES}: {e}");
-                }
+            let then = show(&mut fb, &a, act, now())?;
+            if then.is_some() {
+                wake_at = None;
             }
+            next = then.or(next);
         }
     }
 }

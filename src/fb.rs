@@ -22,6 +22,21 @@ impl Rect {
         Rect { x, y, w, h }
     }
 
+    pub const fn has(self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    /// The same with `by` taken off every side.
+    pub const fn inset(self, by: i32) -> Rect {
+        Rect::new(self.x + by, self.y + by, self.w - 2 * by, self.h - 2 * by)
+    }
+
+    /// The smallest that holds both.
+    pub fn with(self, o: Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect::new(x, y, (self.x + self.w).max(o.x + o.w) - x, (self.y + self.h).max(o.y + o.h) - y)
+    }
+
     pub const SCREEN: Rect = Rect::new(0, 0, SCREEN_W, SCREEN_H);
 
     /// Clip to the screen. Returns None if nothing is left.
