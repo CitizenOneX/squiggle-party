@@ -399,7 +399,8 @@ const THIN: f32 = 12.0;
 const FAT: f32 = 104.0;
 /// A pen held as usual presses nearly as hard as can be measured (the median
 /// over a family is 3700 of 4095), so the skill is in pressing softly.
-const SOFT: f32 = 1200.0;
+/// The thinnest line comes well before the pen leaves the page.
+const SOFT: f32 = 1600.0;
 const HARD: f32 = 3700.0;
 
 pub fn brush(pressure: i32) -> f32 {
@@ -429,13 +430,21 @@ impl Snake {
     pub fn nearest(&self, p: P) -> (usize, f32) {
         self.mid.iter().enumerate().map(|(i, q)| (i, dist(p, *q))).fold((0, f32::MAX), |a, b| if b.1 < a.1 { b } else { a })
     }
+    /// How much of its length the pen has been along.
+    pub fn along(&self, ink: &[&[Sample]]) -> f32 {
+        let been = |x: f32| ink.iter().flat_map(|l| l.windows(2)).any(|w| {
+            let (a, b) = (w[0].at.0, w[1].at.0);
+            (a.min(b) - 12.0..=a.max(b) + 12.0).contains(&x)
+        });
+        self.mid.iter().filter(|p| been(p.0)).count() as f32 / self.mid.len() as f32
+    }
     /// How much of the snake was left empty, and how much ink went beside
     /// it, both as a part of the snake.
-    pub fn missed_and_spilt(&self, ink: &[Sample]) -> (f32, f32) {
+    pub fn missed_and_spilt(&self, ink: &[&[Sample]]) -> (f32, f32) {
         const C: f32 = 7.0;
         let (x0, y0, w, h) = (60.0, self.mid[0].1 - 230.0, 183usize, 66usize);
         let mut full = vec![false; w * h];
-        for p in ink.windows(2) {
+        for p in ink.iter().flat_map(|l| l.windows(2)) {
             let n = (dist(p[0].at, p[1].at) / 6.0).ceil().max(1.0);
             for i in 0..=n as usize {
                 let t = i as f32 / n;

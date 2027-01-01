@@ -82,7 +82,7 @@ impl Mini {
             Mini::Munch => &["Eat it all up, every last crumb,", "as fast as you can!"],
             Mini::Maze => &["Ride through the maze to the sunflower.", "Quick! But every wall you bump into", "costs points."],
             Mini::Puddles => &["Run to the finish! To jump over", "a puddle, lift the pen and land", "on the other side. Splat costs 2 seconds."],
-            Mini::Squash => &["Fill the snakes, each in one go.", "Press hard where they are fat,", "and very softly where they are thin."],
+            Mini::Squash => &["Fill the snakes from tail to head.", "Press hard where they are fat,", "and very softly where they are thin."],
         }
     }
 
@@ -792,7 +792,7 @@ impl Turn {
 
     /// Whether the player says when it is finished.
     pub fn has_done(&self) -> bool {
-        self.drawing() && matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles)
+        self.drawing() && matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles | Mini::Squash)
     }
 
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> Step {
@@ -802,7 +802,7 @@ impl Turn {
         let pts: Vec<P> = stroke.iter().map(|s| s.at).collect();
         let long = length(&pts);
         let (a, b) = (pts[0], pts[pts.len() - 1]);
-        let several = matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Blind | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles);
+        let several = matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Blind | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles | Mini::Squash);
         if long < 25.0 && !several {
             return Step::Again; // a touch, not a stroke
         }
@@ -870,11 +870,14 @@ impl Turn {
                 (0, 1)
             }
             Puzzle::Squash(snakes) => {
-                if (a.0 - b.0).abs() < 650.0 {
-                    self.hint = "The whole snake, in one go!".into();
+                // Going softly, the pen easily comes off the page: then
+                // they go on with the same snake.
+                let i = nearest(&|i| snakes[i].nearest(mid).1, 3);
+                if self.filled(i) {
+                    self.hint = "That one is full! Any hungry ones?".into();
                     return Step::Again;
                 }
-                (nearest(&|i| (snakes[i].mid[60].1 - mid.1).abs(), 3), 3)
+                (i, usize::MAX)
             }
             Puzzle::Maze(m) => {
                 if dist(a, self.rest()) > 0.9 * m.cell {
@@ -906,6 +909,12 @@ impl Turn {
             Puzzle::Munch { crumbs, r, .. } => critters::eaten(crumbs, *r, &self.strokes).1.is_some(),
             Puzzle::Maze(m) => m.ride(&self.strokes).0.is_some(),
             Puzzle::Puddles { road, half, .. } => drive(road, *half, JUMP, &self.strokes).1.is_some(),
+            Puzzle::Squash(_) => {
+                if !self.filled(part) {
+                    self.hint = "Keep going, all the way to the head!".into();
+                }
+                (0..3).all(|i| self.filled(i))
+            }
             _ => self.part.len() == parts,
         };
         if over {
@@ -914,6 +923,16 @@ impl Turn {
         } else {
             Step::More
         }
+    }
+
+    /// All the strokes meant for a part of the page.
+    fn inks(&self, part: usize) -> Vec<&[Sample]> {
+        self.strokes.iter().zip(&self.part).filter(|(_, p)| **p == part).map(|(l, _)| &l[..]).collect()
+    }
+
+    /// Whether the pen has been along a snake, give or take a bit.
+    fn filled(&self, i: usize) -> bool {
+        matches!(&self.puzzle, Puzzle::Squash(snakes) if snakes[i].along(&self.inks(i)) >= 0.88)
     }
 
     fn star_r(&self) -> f32 {
@@ -1142,9 +1161,12 @@ impl Turn {
             Puzzle::Squash(snakes) => {
                 let (mut sum, mut heavy) = (0.0, 0.0);
                 for (i, snake) in snakes.iter().enumerate() {
-                    let Some((l, _)) = in_part(i) else { continue };
-                    let (missed, spilt) = snake.missed_and_spilt(l);
-                    let p = scale(100.0 * (1.0 - (1.0 - missed) / (1.0 + spilt)), 14.0, pick(self.level, [78.0, 70.0, 62.0]));
+                    let l = self.inks(i);
+                    if l.is_empty() {
+                        continue;
+                    }
+                    let (missed, spilt) = snake.missed_and_spilt(&l);
+                    let p = scale(100.0 * (1.0 - (1.0 - missed) / (1.0 + spilt)), 20.0, pick(self.level, [92.0, 86.0, 80.0]));
                     sum += p / 3.0;
                     heavy += spilt - missed;
                     let why = if p >= 85.0 { "what a touch!" } else if spilt > missed { "softer where it's thin" } else { "harder where it's fat" };
@@ -1819,7 +1841,7 @@ mod tests {
             let dry = play(&mut t, way, 900.0);
             assert!(dry.note.contains("dry") && dry.points > wet.points + 20, "{dry:?} {wet:?}");
             // The same pressure all along.
-            for (hard, most) in [(4095, 45), (1000, 75)] {
+            for (hard, most) in [(4095, 60), (1000, 75)] {
                 let mut t = new(Mini::Squash);
                 t.shown(0);
                 for l in t.ideal() {
@@ -1828,6 +1850,32 @@ mod tests {
                 let p = t.score.clone().unwrap();
                 assert!(p.points < most, "{hard} {p:?}");
             }
+        }
+    }
+    #[test]
+    fn a_snake_goes_on_when_the_pen_comes_off() {
+        for (seed, level) in (5..).zip(Level::ALL) {
+            let mut whole = Turn::new(Mini::Squash, level, Hand::Right, &mut Rng::new(seed));
+            let mut bits = Turn::new(Mini::Squash, level, Hand::Right, &mut Rng::new(seed));
+            (whole.shown(0), bits.shown(0));
+            let ideal = whole.ideal();
+            for (k, l) in ideal.iter().enumerate() {
+                let l: Vec<Sample> = l.iter().map(|at| Sample { at: *at, pressure: whole.press(*at), ms: 0 }).collect();
+                // A tap does no harm, and the pen comes off twice.
+                assert_eq!(bits.stroke(l[..1].to_vec()), Step::More);
+                assert_eq!(bits.stroke(l[..50].to_vec()), Step::More);
+                assert!(bits.hint().contains("Keep going") && !bits.filled(k));
+                assert_eq!(bits.stroke(l[51..90].to_vec()), Step::More);
+                let end = if k == 2 { Step::Over } else { Step::More };
+                assert_eq!(bits.stroke(l[91..].to_vec()), end);
+                assert_eq!(whole.stroke(l.clone()), end);
+                if k < 2 {
+                    assert!(bits.filled(k) && !bits.hint().contains("Keep going"));
+                    assert_eq!(bits.stroke(l), Step::Again);
+                }
+            }
+            let (w, b) = (whole.score.unwrap().points, bits.score.unwrap().points);
+            assert!(w >= 95 && b >= w - 5, "{w} {b}");
         }
     }
     #[test]

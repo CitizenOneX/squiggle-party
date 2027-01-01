@@ -104,6 +104,8 @@ const GO: Rect = Rect::new(352, 1650, 700, 150);
 const NEXT: Rect = Rect::new(SCREEN_W - 490, 1700, 400, 130);
 const STOP: Rect = Rect::new(SCREEN_W - 190, 40, 130, 80);
 /// The points while they are counted up.
+/// What to do, or how it is going.
+const HINT: Rect = Rect::new(90, 1540, SCREEN_W - 180, 96);
 const COUNT: Rect = Rect::new(90, 1510, 1224, 130);
 
 fn vote_tile(i: usize, n: usize) -> Rect {
@@ -442,12 +444,14 @@ impl Party {
     }
 
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> Act {
+        let hint = self.turn().map(|t| t.hint().to_string());
         match self.turn_mut().map(|t| t.stroke(stroke)) {
             Some(Step::Over) => {
                 self.turn_over();
                 Act::Part
             }
             Some(Step::Again) => Act::Part,
+            Some(Step::More) if self.turn().map(Turn::hint) != hint.as_deref() => Act::Fast(HINT),
             _ => Act::None,
         }
     }
@@ -697,7 +701,7 @@ impl Party {
                         s.fill(CLOCK, BLACK); // full until the page is on view
                     }
                     if self.mini() != Mini::Blind {
-                        text.draw(s, 90, 1610, turn.hint(), text.fit(turn.hint(), 72.0, 1224), BLACK);
+                        text.draw(s, HINT.x, HINT.y + 70, turn.hint(), text.fit(turn.hint(), 72.0, 1224), BLACK);
                     }
                     return;
                 }
