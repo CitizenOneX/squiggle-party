@@ -217,7 +217,7 @@ impl App {
                 out
             }
             Screen::Pick => {
-                let mut out: Vec<_> = (0..self.choices().len()).map(|i| (mini_at(i), String::new(), B::Mini(i))).collect();
+                let mut out: Vec<_> = (0..Mini::ALL.len()).map(|i| (mini_at(i), String::new(), B::Mini(i))).collect();
                 out.push(b(TOP, "Back", B::Back));
                 out
             }
@@ -225,8 +225,9 @@ impl App {
         }
     }
 
-    fn choices(&self) -> Vec<Mini> {
-        Mini::ALL.into_iter().filter(|m| *m != Mini::Blind || self.joined.len() >= 3).collect()
+    /// Whether enough have joined: with fewer than three there is no vote.
+    fn enough(&self, mini: Mini) -> bool {
+        mini != Mini::Blind || self.joined.len() >= 3
     }
 
     pub fn on_button(&self, x: i32, y: i32) -> bool {
@@ -297,7 +298,8 @@ impl App {
                 let games = Party::mix(n, self.joined.len(), &mut self.rng);
                 self.start(games);
             }
-            B::Mini(i) => self.start(vec![self.choices()[i]]),
+            B::Mini(i) if !self.enough(Mini::ALL[i]) => return Act::None,
+            B::Mini(i) => self.start(vec![Mini::ALL[i]]),
             B::Back => self.screen = if matches!(self.screen, Screen::Pick) { Screen::Length } else { Screen::Join },
             _ => return Act::None,
         }
@@ -599,7 +601,18 @@ impl App {
                     picture(s, PIECES[i].1, c, 140.0);
                 }
                 (_, B::Mini(i)) => {
-                    let mini = self.choices()[i];
+                    let mini = Mini::ALL[i];
+                    if !self.enough(mini) {
+                        // Still there, so that nobody has to look for it.
+                        let (x, y, x1, y1) = (r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32);
+                        for (a, b) in [((x, y), (x1, y)), ((x, y1), (x1, y1)), ((x, y), (x, y1)), ((x1, y), (x1, y1))] {
+                            line(s, a, b, 4, BLACK, 16);
+                        }
+                        text.centred(s, r.x + r.w / 2, r.y + 120, "Needs 3", 64.0, BLACK);
+                        text.centred(s, r.x + r.w / 2, r.y + 185, "players", 64.0, BLACK);
+                        text.centred(s, r.x + r.w / 2, r.y + r.h - 20, mini.name(), text.fit(mini.name(), 54.0, r.w - 20), BLACK);
+                        continue;
+                    }
                     s.fill(r, BLACK);
                     s.fill(r.inset(4), WHITE);
                     let d = demo(mini, Level::Big, Hand::Right, &mut Rng::new(11));
@@ -670,6 +683,23 @@ mod tests {
         press(&mut a, B::Who(0));
         let hers = a.people[1].piece.unwrap();
         assert_eq!(press(&mut a, B::Piece(hers)), Act::None);
+    }
+
+    #[test]
+    fn eyes_shut_is_always_on_the_page_but_needs_three() {
+        let who: String = (0..3).map(|i| format!("{i}\tright\tBig\t{}\tP{i}\n", PIECES[i].0)).collect();
+        let blind = Mini::ALL.iter().position(|m| *m == Mini::Blind).unwrap();
+        for n in 1..=3 {
+            let mut a = App::new(3, crate::players::read_profiles(&who), vec![], vec![]);
+            press(&mut a, B::Party);
+            for i in 0..n {
+                press(&mut a, B::Who(i));
+            }
+            press(&mut a, B::Next);
+            press(&mut a, B::PickOne);
+            assert!(a.buttons().iter().all(|b| b.0.clipped() == Some(b.0)));
+            assert_eq!(press(&mut a, B::Mini(blind)) == Act::Full, n == 3);
+        }
     }
 
     /// Plays whole parties by tapping what is there and drawing perfectly or not at all.
