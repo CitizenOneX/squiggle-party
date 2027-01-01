@@ -444,12 +444,14 @@ impl Party {
     }
 
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> Act {
+        let hint = self.turn().map(|t| t.hint().to_string());
         match self.turn_mut().map(|t| t.stroke(stroke)) {
             Some(Step::Over) => {
                 self.turn_over();
                 Act::Part
             }
             Some(Step::Again) => Act::Part,
+            Some(Step::More) if self.turn().map(Turn::hint) != hint.as_deref() => Act::Fast(HINT),
             _ => Act::None,
         }
     }
