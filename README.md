@@ -105,7 +105,9 @@ whose screens work differently.
 
    Then press **Left and Right together twice, quickly**.
 
-`tools/play.sh --copy` updates the game without starting it. Without the
+`tools/play.sh --copy` updates the game without starting it. It copies whatever
+is checked out, so a branch can be tried before it is merged;
+`tools/play.sh --which` says what the tablet has. Without the
 cable, the scripts look for the tablet as `rm1` on Tailscale (set
 `TAILNET_NAME` if it has another name there).
 

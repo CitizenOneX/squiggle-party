@@ -27,6 +27,11 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Rng(seed | 1)
     }
+    /// From a small seed. Without the mixing, the first numbers that come
+    /// out are all close to 0, and the same player always goes first.
+    pub fn mixed(seed: u64) -> Self {
+        Rng::new(seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
     /// 0 up to but not including 1.
     pub fn next(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
@@ -266,7 +271,7 @@ impl Game {
         players.truncate(MOST);
         let player = (players.len() == 1).then_some(0);
         let hand = players[0].hand;
-        Game { rounds: Vec::new(), at: 0, hint: "", looking: false, early: false, players, player, hand, history, best_before: None, exercise: None, level: None, rng: Rng::new(seed), text: Text::default() }
+        Game { rounds: Vec::new(), at: 0, hint: "", looking: false, early: false, players, player, hand, history, best_before: None, exercise: None, level: None, rng: Rng::mixed(seed), text: Text::default() }
     }
 
     fn restart(&mut self) {

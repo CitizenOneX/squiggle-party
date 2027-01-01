@@ -174,8 +174,8 @@ fn main() {
     let mut a = App::new(5, family[..4].to_vec(), vec![], vec![]);
     a.tap(900, 1470);
     a.tap(200 + 418, 400 + 440);
-    for (k, r) in "PIP".chars().zip([1, 0, 1]) {
-        a.tap(150 + 136 * ((k as i32 - 65) % 9), 415 + 118 * r);
+    for i in [9, 7, 9] {
+        a.tap(148 + 123 * i, 415); // P, I, P
     }
     a.tap(90 + 204 * 3 + 90, 960 + 204 + 90); // the duck
     save(&a, "player");

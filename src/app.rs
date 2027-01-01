@@ -120,12 +120,13 @@ pub struct App {
 }
 
 const NAME: Rect = Rect::new(90, 180, SCREEN_W - 180, 150);
-const KEYS: [&str; 4] = ["ABCDEFGHI", "JKLMNOPQR", "STUVWXYZ-", " "];
+const KEYS: [&str; 4] = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM-", " "];
 const LONGEST: usize = 10;
 const TOP: Rect = Rect::new(SCREEN_W - 270, 40, 180, 90);
 
 fn key(row: usize, i: usize) -> Rect {
-    Rect::new(90 + 136 * i as i32, 360 + 118 * row as i32, 128, 110)
+    // Each row half a key further in, as on any keyboard.
+    Rect::new(90 + 61 * row as i32 + 123 * i as i32, 360 + 118 * row as i32, 116, 110)
 }
 fn piece_at(i: usize) -> Rect {
     Rect::new(90 + 204 * (i as i32 % 6), 960 + 204 * (i as i32 / 6), 194, 194)
@@ -186,10 +187,10 @@ impl App {
                 let mut out = Vec::new();
                 for (row, keys) in KEYS.iter().enumerate() {
                     for (i, c) in keys.chars().enumerate() {
-                        out.push(if c == ' ' { b(Rect::new(226, key(3, 0).y, 672, 110), "space", B::Key(' ')) } else { (key(row, i), c.to_string(), B::Key(c)) });
+                        out.push(if c == ' ' { b(Rect::new(212, key(3, 0).y, 608, 110), "space", B::Key(' ')) } else { (key(row, i), c.to_string(), B::Key(c)) });
                     }
                 }
-                out.push(b(Rect::new(906, key(3, 0).y, 400, 110), "rub out", B::Rub));
+                out.push(b(Rect::new(827, key(3, 0).y, 362, 110), "rub out", B::Rub));
                 out.extend((0..PIECES.len()).map(|i| (piece_at(i), String::new(), B::Piece(i))));
                 for (i, h) in [Hand::Left, Hand::Right].into_iter().enumerate() {
                     out.push((Rect::new(430 + 300 * i as i32, 1400, 280, 110), h.name().to_string(), B::Hand(h)));
