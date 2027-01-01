@@ -2,3 +2,4 @@ target/
 .DS_Store
 *.png
 /players
+!/docs/img/*.png

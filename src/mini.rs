@@ -47,7 +47,7 @@ impl Mini {
             Mini::Slice => "Fair Shares",
             Mini::Stars => "Star Chaser",
             Mini::Snail => "Dizzy Snail",
-            Mini::Twins => "Twins",
+            Mini::Twins => "Twin Worms",
             Mini::Lasso => "Sheep Lasso",
             Mini::Blind => "Eyes Shut!",
         }
@@ -66,7 +66,7 @@ impl Mini {
             Mini::Slice => &["One cut each, right across.", "Make two equal halves!"],
             Mini::Stars => &["Join the stars in order: 1, 2, 3...", "The clock starts when you see them!"],
             Mini::Snail => &["Spiral out from the middle.", "More rings, more points! But it ends", "if the line touches itself."],
-            Mini::Twins => &["Draw a twin for each stick:", "just as long, from the dot."],
+            Mini::Twins => &["Every worm has a twin,", "exactly as long. But the twins have lost", "their bodies! Draw them back on."],
             Mini::Lasso => &["One loop around all the sheep.", "Leave the wolves outside!"],
             Mini::Blind => &["Draw with your eyes shut!", "Then everyone picks the best one."],
         }
@@ -652,7 +652,10 @@ impl Turn {
             Mini::Snail => Puzzle::Snail,
             Mini::Twins => Puzzle::Twins((0..3).map(|i| {
                 let y = 430.0 + 420.0 * i as f32;
-                let (l, a) = (rng.between(190.0, 400.0), rng.between(0.35, 1.0) * PI / 2.0 * if rng.next() < 0.5 { 1.0 } else { -1.0 });
+                // The first lies flat like its twin, so that it is plain what
+                // is asked; then one at a slant, and one nearly upright.
+                let a = [rng.between(-0.05, 0.05), rng.between(0.5, 0.9), rng.between(1.2, 1.5)][i] * if rng.next() < 0.5 { 1.0 } else { -1.0 };
+                let l = if i == 0 { rng.between(230.0, 400.0) } else { rng.between(190.0, 340.0) };
                 let half = (a.cos() * l / 2.0, a.sin() * l / 2.0);
                 ((340.0 - half.0, y - half.1), (340.0 + half.0, y + half.1), (760.0, y))
             }).collect()),
@@ -694,7 +697,7 @@ impl Turn {
             Mini::Slice => "One cut each: two equal halves!",
             Mini::Stars => "1, 2, 3... Quick, join them in order!",
             Mini::Snail => "Round and round!",
-            Mini::Twins => "From each dot, a line as long as the stick.",
+            Mini::Twins => "Draw each twin's body: just as long as the first!",
             Mini::Lasso => "One loop around all the sheep. No wolves!",
             Mini::Blind => "Keep them shut!",
         }
@@ -974,18 +977,22 @@ impl Turn {
                 (p, if hit.is_some() { format!("{n:.1} rings, then... bump!") } else { format!("{n:.1} rings without a bump!") })
             }
             Puzzle::Twins(t) => {
-                let (mut sum, mut worst) = (0.0, (0.0f32, String::new()));
+                let (mut sum, mut worst) = (0.0, 0.0f32);
                 for (i, (a, b, _)) in t.iter().enumerate() {
                     let want = dist(*a, *b);
-                    let off = in_part(i).map_or(100.0, |(_, l)| 100.0 * (dist(l[0], l[l.len() - 1]) - want) / want);
+                    let off = in_part(i).map_or(100.0, |(_, l)| 100.0 * (dist(t[i].2, tail(l, t[i].2)) - want) / want);
                     sum += scale(off.abs(), 2.0, pick(self.level, [42.0, 32.0, 24.0])) / 3.0;
-                    let said = format!("{:.0}% too {}", off.abs(), if off > 0.0 { "long" } else { "short" });
-                    if off.abs() > worst.0.abs() {
-                        worst = (off, said.clone());
-                    }
-                    labels.push(((1010.0, t[i].2 .1 + 110.0), if in_part(i).is_none() { "missing".into() } else if off.abs() < 1.5 { "Perfect!".into() } else { said }));
+                    let way = if off > 0.0 { "long" } else { "short" };
+                    let said = match off.abs() {
+                        d if d < 2.5 => "Perfect twins!".to_string(),
+                        d if d < 10.0 => format!("Just a bit too {way}"),
+                        d if d < 30.0 => format!("Too {way}"),
+                        _ => format!("Way too {way}!"),
+                    };
+                    worst = worst.max(off.abs());
+                    labels.push(((1010.0, t[i].2 .1 + 110.0), if in_part(i).is_none() { "Still no body!".into() } else { said }));
                 }
-                (sum, if worst.0.abs() < 8.0 { "Hard to tell which twin is which!".into() } else { format!("The one furthest off was {}.", worst.1) })
+                (sum, if worst < 8.0 { "Hard to tell which twin is which!".into() } else { "The grey mark is where the tail should end.".into() })
             }
             Puzzle::Lasso { sheep, wolves, .. } => match ink.first() {
                 None => (0.0, "The rope never left your hand!".into()),
@@ -1166,8 +1173,8 @@ impl Turn {
                 ball(s, MID, 13.0, BLACK);
             }
             Puzzle::Twins(t) => for (i, (a, b, c)) in t.iter().enumerate() {
-                thick(s, &[*a, *b], 9.0, BLACK);
-                disc(s, *c, 13, BLACK);
+                worm(s, *a, *b);
+                head(s, *c);
                 if i < 2 {
                     line(s, (90.0, c.1 + 210.0), (SCREEN_W as f32 - 90.0, c.1 + 210.0), 2, BLACK, 10);
                 }
@@ -1187,6 +1194,12 @@ impl Turn {
         for w in self.strokes.iter().flat_map(|l| l.windows(2)) {
             line(s, w[0].at, w[1].at, 5, BLACK, 0);
         }
+        if let Puzzle::Twins(t) = &self.puzzle {
+            for (l, part) in self.strokes.iter().zip(&self.part) {
+                thick(s, &l.iter().map(|p| p.at).collect::<Vec<_>>(), WORM, BLACK);
+                head(s, t[*part].2);
+            }
+        }
         if !over {
             return;
         }
@@ -1194,13 +1207,13 @@ impl Turn {
             line(s, l[0].at, l[l.len() - 1].at, 4, BLACK, 14);
         }
         if let Puzzle::Twins(t) = &self.puzzle {
-            for (a, b, c) in t {
+            for (i, (a, b, c)) in t.iter().enumerate() {
+                let Some(j) = self.part.iter().position(|p| *p == i) else { continue };
+                let q = tail(&points_of(&self.strokes[j..=j])[0], *c);
                 // Where a twin of the right length would end.
-                let l = self.strokes.iter().map(|l| (l[0].at, l[l.len() - 1].at)).map(|(p, q)| if dist(p, *c) <= dist(q, *c) { (p, q) } else { (q, p) }).min_by(|x, y| dist(x.0, *c).total_cmp(&dist(y.0, *c)));
-                let Some((p, q)) = l.filter(|l| dist(l.0, *c) < 200.0) else { continue };
-                let (k, d) = (dist(*a, *b) / dist(p, q).max(1.0), dist(p, q).max(1.0));
-                let (e, n) = ((p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k), ((q.1 - p.1) / d * 40.0, (p.0 - q.0) / d * 40.0));
-                line(s, (e.0 - n.0, e.1 - n.1), (e.0 + n.0, e.1 + n.1), 5, grey, 0);
+                let (k, d) = (dist(*a, *b) / dist(*c, q).max(1.0), dist(*c, q).max(1.0));
+                let (e, n) = ((c.0 + (q.0 - c.0) * k, c.1 + (q.1 - c.1) * k), ((q.1 - c.1) / d * 50.0, (c.0 - q.0) / d * 50.0));
+                line(s, (e.0 - n.0, e.1 - n.1), (e.0 + n.0, e.1 + n.1), 7, grey, 0);
             }
         }
         for (p, label) in &self.labels {
@@ -1257,6 +1270,42 @@ fn half_mirrored(i: usize) -> Vec<Vec<P>> {
     lines(HALVES[i]).into_iter().map(|l| l.into_iter().map(|p| (-p.0, p.1)).collect()).collect()
 }
 
+/// How thick a worm is.
+const WORM: f32 = 22.0;
+
+fn head<S: Surface>(s: &mut S, c: P) {
+    ball(s, c, 34.0, BLACK);
+    for dx in [-13.0, 13.0] {
+        ball(s, (c.0 + dx, c.1 - 8.0), 10.0, WHITE);
+        ball(s, (c.0 + dx + 2.0, c.1 - 7.0), 4.0, BLACK);
+    }
+    for dx in -11..=11 {
+        let y = 14.0 - (dx * dx) as f32 * 0.07;
+        s.fill(Rect::new(c.0 as i32 + dx, (c.1 + y) as i32, 2, 4), WHITE);
+    }
+}
+
+fn worm<S: Surface>(s: &mut S, a: P, b: P) {
+    thick(s, &[a, b], WORM, BLACK);
+    ball(s, b, WORM / 2.0, BLACK);
+    // Rings on its back.
+    let n = (dist(a, b) / 42.0) as i32;
+    let d = ((b.0 - a.0) / dist(a, b), (b.1 - a.1) / dist(a, b));
+    for i in 1..=n {
+        let p = (a.0 + d.0 * 42.0 * i as f32, a.1 + d.1 * 42.0 * i as f32);
+        if dist(p, b) > 12.0 {
+            thick(s, &[(p.0 - d.1 * 9.0, p.1 + d.0 * 9.0), (p.0 + d.1 * 9.0, p.1 - d.0 * 9.0)], 3.0, WHITE);
+        }
+    }
+    head(s, a);
+}
+
+/// The end of a worm's body that is not at its head.
+fn tail(l: &[P], head: P) -> P {
+    let (a, b) = (l[0], l[l.len() - 1]);
+    if dist(a, head) > dist(b, head) { a } else { b }
+}
+
 /// What to say about a number of points.
 pub fn cheer(points: i32) -> &'static str {
     match points {
@@ -1275,6 +1324,7 @@ pub fn demo(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
     let secret = t.looking;
     t.looking = false;
     t.strokes = t.ideal().into_iter().map(|l| l.into_iter().map(|at| Sample { at, pressure: 1, ms: 0 }).collect()).collect();
+    t.part = (0..t.strokes.len()).collect();
     if secret {
         // Shown together with what is to be remembered.
         t.looking = mini == Mini::Mines;

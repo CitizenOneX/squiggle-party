@@ -549,6 +549,10 @@ impl Party {
     pub fn ideal(&self) -> Vec<Vec<(f32, f32)>> {
         self.turn().map_or(Vec::new(), Turn::ideal)
     }
+    /// Whose turn it is.
+    pub fn playing(&self) -> &Player {
+        &self.seat().player
+    }
     pub fn forward(&self) -> (i32, i32) {
         self.buttons().iter().find(|b| matches!(b.2, B::Go | B::Pick(0))).map_or((0, 0), |b| (b.0.x + 9, b.0.y + 9))
     }
