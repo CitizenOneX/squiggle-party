@@ -3,7 +3,7 @@
 
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
-use crate::score::{score, way, Level, Result, Sample, P};
+use crate::score::{score, way, Exercise, Level, Result, Sample, P};
 use crate::text::Text;
 
 pub const ROUNDS: usize = 10;
@@ -11,6 +11,7 @@ pub const ROUNDS: usize = 10;
 const FIELD: Rect = Rect::new(90, 190, SCREEN_W - 180, 1310);
 const QUIT: Rect = Rect::new(SCREEN_W - 210, 30, 180, 90);
 const HAND: Rect = Rect::new(SCREEN_W - 620, 30, 380, 90);
+const BACK: Rect = Rect::new(SCREEN_W - 420, 30, 180, 90);
 const AGAIN: Rect = Rect::new(90, 1710, 560, 120);
 const NEXT: Rect = Rect::new(754, 1710, 560, 120);
 const PEN_W: i32 = 5;
@@ -63,9 +64,12 @@ pub struct Game {
     /// `ROUNDS` once the summary is showing.
     pub at: usize,
     hint: &'static str,
+    /// A ghost line's dots are showing, and the pen does nothing yet.
+    looking: bool,
     /// Not known yet: the player is asked first.
     pub hand: Option<Hand>,
-    /// None while the player is choosing.
+    /// These two are None while the player is choosing.
+    pub exercise: Option<Exercise>,
     pub level: Option<Level>,
     rng: Rng,
     text: Text,
@@ -171,7 +175,8 @@ fn dot<S: Surface>(s: &mut S, c: P, level: Level) {
     }
 }
 
-fn level_button(i: usize) -> Rect {
+/// The big buttons of the two choosing screens.
+fn choice(i: usize) -> Rect {
     Rect::new(90, 380 + 420 * i as i32, SCREEN_W - 180, 360)
 }
 
@@ -184,36 +189,66 @@ pub fn ink<S: Surface>(s: &mut S, a: P, b: P) -> Rect {
 
 impl Game {
     pub fn new(seed: u64, hand: Option<Hand>) -> Self {
-        Game { rounds: Vec::new(), at: 0, hint: "", hand, level: None, rng: Rng::new(seed), text: Text::default() }
+        Game { rounds: Vec::new(), at: 0, hint: "", looking: false, hand, exercise: None, level: None, rng: Rng::new(seed), text: Text::default() }
     }
 
     fn restart(&mut self) {
         self.rounds = self.hand.zip(self.level).map_or(Vec::new(), |(h, l)| targets(&mut self.rng, h, l));
         self.at = 0;
         self.hint = "Join the dots in one stroke. Start at either one.";
+        self.look();
+    }
+
+    /// A ghost line starts with a look at its dots.
+    fn look(&mut self) {
+        self.looking = self.exercise == Some(Exercise::Ghost) && self.at < ROUNDS;
+        if self.looking {
+            self.hint = "Look where the dots are. They will disappear...";
+        }
+    }
+
+    /// How long the dots now on the screen stay, if they are to disappear.
+    pub fn look_ms(&self) -> Option<u64> {
+        self.level.filter(|_| self.looking).map(Level::look_ms)
+    }
+
+    pub fn hide(&mut self) {
+        self.looking = false;
+        self.hint = "Now draw the line that joined them.";
     }
 
     fn choosing_level(&self) -> bool {
-        self.hand.is_some() && self.level.is_none()
+        self.exercise.is_some() && self.level.is_none()
+    }
+
+    /// The result of a line, or the summary, is showing.
+    fn finished(&self) -> bool {
+        self.level.is_some() && self.rounds.get(self.at).is_none_or(|r| r.done.is_some())
     }
 
     /// Whether the pen leaves ink now.
     pub fn drawing(&self) -> bool {
-        self.rounds.get(self.at).is_some_and(|r| r.done.is_none())
+        !self.looking && self.rounds.get(self.at).is_some_and(|r| r.done.is_none())
     }
 
     pub fn on_button(&self, x: i32, y: i32) -> bool {
-        if self.choosing_level() {
-            return inside(QUIT, x, y) || inside(HAND, x, y) || (0..3).any(|i| inside(level_button(i), x, y));
+        if inside(QUIT, x, y) {
+            return true;
         }
-        inside(QUIT, x, y) || (!self.drawing() && (inside(AGAIN, x, y) || inside(NEXT, x, y)))
+        if self.choosing_level() {
+            return inside(BACK, x, y) || (0..3).any(|i| inside(choice(i), x, y));
+        }
+        if self.hand.is_some() && self.exercise.is_none() {
+            return inside(HAND, x, y) || (0..2).any(|i| inside(choice(i), x, y));
+        }
+        (self.hand.is_none() || self.finished()) && (inside(AGAIN, x, y) || inside(NEXT, x, y))
     }
 
     /// The pen was lifted after drawing `stroke`. True if it was scored.
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> bool {
         let Some(r) = self.rounds.get_mut(self.at) else { return false };
-        let Some(level) = self.level else { return false };
-        match score(&stroke, r.from, r.to, level) {
+        let (Some(exercise), Some(level)) = (self.exercise, self.level) else { return false };
+        match score(&stroke, r.from, r.to, exercise, level) {
             Some(result) => {
                 r.tries += 1;
                 r.first.get_or_insert_with(|| result.clone());
@@ -224,7 +259,7 @@ impl Game {
                 true
             }
             None => {
-                self.hint = "Too short: go from one dot to the other in one stroke.";
+                self.hint = "Too short: draw the whole line in one stroke.";
                 false
             }
         }
@@ -241,11 +276,19 @@ impl Game {
             self.hand = Some(if inside(AGAIN, x, y) { Hand::Left } else { Hand::Right });
             return Tap::Redraw;
         }
-        if self.level.is_none() {
+        if self.exercise.is_none() {
             if inside(HAND, x, y) {
                 self.hand = Some(if self.hand == Some(Hand::Left) { Hand::Right } else { Hand::Left });
             } else {
-                self.level = (0..3).find(|i| inside(level_button(*i), x, y)).map(|i| Level::ALL[i]);
+                self.exercise = (0..2).find(|i| inside(choice(*i), x, y)).map(|i| Exercise::ALL[i]);
+            }
+            return Tap::Redraw;
+        }
+        if self.level.is_none() {
+            if inside(BACK, x, y) {
+                self.exercise = None;
+            } else {
+                self.level = (0..3).find(|i| inside(choice(*i), x, y)).map(|i| Level::ALL[i]);
                 self.restart();
             }
             return Tap::Redraw;
@@ -253,7 +296,7 @@ impl Game {
         let over = self.at == ROUNDS;
         match (over, inside(AGAIN, x, y)) {
             (true, true) => {
-                self.level = None;
+                (self.exercise, self.level) = (None, None);
                 return Tap::Redraw;
             }
             (true, false) => {
@@ -267,6 +310,7 @@ impl Game {
             (false, false) => self.at += 1,
         }
         self.hint = "";
+        self.look();
         Tap::Redraw
     }
 
@@ -285,11 +329,30 @@ impl Game {
             self.button(s, NEXT, "Right");
             return;
         }
-        let Some(level) = self.level else {
-            self.text.draw(s, 90, 260, "Choose your dots", 90.0, BLACK);
+        let Some(exercise) = self.exercise else {
+            self.text.draw(s, 90, 260, "What shall we draw?", 90.0, BLACK);
             self.button(s, HAND, if self.hand == Some(Hand::Left) { "Left-handed" } else { "Right-handed" });
+            for (i, e) in Exercise::ALL.iter().enumerate() {
+                let r = choice(i);
+                let y = (r.y + r.h / 2) as f32;
+                self.button(s, r, "");
+                self.text.draw(s, r.x + 60, y as i32 + 22, e.name(), 72.0, BLACK);
+                match e {
+                    Exercise::Dots => line(s, (760.0, y), (1180.0, y), PEN_W, BLACK, 0),
+                    Exercise::Ghost => line(s, (760.0, y), (1180.0, y), 4, grey16(9), 16),
+                }
+                for x in [760.0, 1180.0] {
+                    disc(s, (x, y), 12, if *e == Exercise::Dots { BLACK } else { grey16(9) });
+                }
+            }
+            return;
+        };
+        let Some(level) = self.level else {
+            self.text.draw(s, 90, 95, exercise.name(), 60.0, BLACK);
+            self.text.draw(s, 90, 260, "Choose your dots", 90.0, BLACK);
+            self.button(s, BACK, "Back");
             for (i, l) in Level::ALL.iter().enumerate() {
-                let r = level_button(i);
+                let r = choice(i);
                 self.button(s, r, "");
                 self.text.draw(s, r.x + 60, r.y + r.h / 2 + 22, l.name(), 72.0, BLACK);
                 let (y, x0, x1) = ((r.y + r.h / 2) as f32, 760.0, 1180.0);
@@ -307,7 +370,7 @@ impl Game {
             }
             // The true line goes on top, in grey, so that both stay visible.
             line(s, r.from, r.to, 3, grey16(9), 0);
-            self.text.draw(s, 90, 1590, result.praise(r.before.as_ref()), 72.0, BLACK);
+            self.text.draw(s, 90, 1590, if r.tries >= 4 && result.stars() < 3 { "Good practice! Ready for the next one?" } else { result.praise(r.before.as_ref()) }, 72.0, BLACK);
             self.text.draw(s, 90, 1665, &result.note, 54.0, BLACK);
             stars(s, 1210, 1585, 48, result.stars());
             self.button(s, AGAIN, "Try again");
@@ -315,7 +378,9 @@ impl Game {
         } else {
             self.text.draw(s, 90, 1665, self.hint, 54.0, BLACK);
         }
-        for p in [r.from, r.to] {
+        // A ghost line's dots are gone while it is being drawn.
+        let hidden = exercise == Exercise::Ghost && self.drawing();
+        for p in [r.from, r.to].into_iter().filter(|_| !hidden) {
             dot(s, p, level);
         }
     }
@@ -347,6 +412,21 @@ impl Game {
         if let Some((size, d, v)) = habit {
             out.push(format!("Lines {} tend to bow {} by {size:.0} mm.", DIRECTIONS[d], way(v)));
         }
+        if self.exercise == Some(Exercise::Ghost) {
+            // From memory, what matters is where the lines sit and how long they are.
+            let mut first = Vec::new();
+            let v = (mean(done.iter().map(|(_, r)| r.moved.0).collect()), mean(done.iter().map(|(_, r)| r.moved.1).collect()));
+            if v.0.hypot(v.1) >= 4.0 {
+                first.push(format!("Your lines tend to sit too far {}, by {:.0} mm.", way(v), v.0.hypot(v.1)));
+            }
+            let longer = mean(done.iter().map(|(_, r)| r.longer).collect());
+            if longer.abs() >= 4.0 {
+                first.push(format!("You remember lines as {} than they are, by {:.0} mm.", if longer > 0.0 { "longer" } else { "shorter" }, longer.abs()));
+            }
+            first.append(&mut out);
+            first.truncate(3); // the room on the page
+            return first;
+        }
         let dot = self.level.map_or(0.0, |l| l.radius() as f32 / crate::device::PX_PER_MM);
         let over = mean(done.iter().map(|(_, r)| r.over).collect());
         if over.abs() >= dot + 1.0 {
@@ -358,7 +438,7 @@ impl Game {
     fn draw_summary<S: Surface>(&self, s: &mut S) {
         let done: Vec<_> = self.rounds.iter().filter_map(|r| r.best.as_ref().map(|d| (r, d))).collect();
         let total: usize = done.iter().map(|(_, d)| d.1.stars()).sum();
-        self.text.draw(s, 90, 95, "Your ten lines", 60.0, BLACK);
+        self.text.draw(s, 90, 95, self.exercise.map_or("", Exercise::name), 60.0, BLACK);
         self.text.draw(s, 90, 230, &format!("{total} stars out of {}", 3 * ROUNDS), 90.0, BLACK);
         let clean = self.rounds.iter().filter(|r| r.first.as_ref().is_some_and(|f| f.stars() == 3)).count();
         self.text.draw(s, 90, 310, &format!("Three stars first time: {clean} of {ROUNDS}"), 64.0, BLACK);
@@ -378,7 +458,7 @@ impl Game {
             }
             stars(s, x + w / 2, y + 240, 22, result.stars());
         }
-        self.button(s, AGAIN, "Change dots");
+        self.button(s, AGAIN, "Change game");
         self.button(s, NEXT, "Play again");
     }
 }
@@ -410,7 +490,13 @@ mod tests {
         assert!(g.hand == Some(Hand::Left) && !g.drawing());
         assert_eq!(g.tap(HAND.x + 5, HAND.y + 5), Tap::Redraw);
         assert!(g.hand == Some(Hand::Right) && !g.drawing());
-        let pick = level_button(2);
+        let pick = choice(0);
+        assert_eq!(g.tap(pick.x + 5, pick.y + 5), Tap::Redraw);
+        assert!(g.exercise == Some(Exercise::Dots) && g.choosing_level());
+        assert_eq!(g.tap(BACK.x + 5, BACK.y + 5), Tap::Redraw);
+        assert!(g.exercise.is_none());
+        g.tap(pick.x + 5, pick.y + 5);
+        let pick = choice(2);
         assert_eq!(g.tap(pick.x + 5, pick.y + 5), Tap::Redraw);
         assert!(g.level == Some(Level::Small) && g.drawing());
         assert_eq!(g.tap(NEXT.x + 5, NEXT.y + 5), Tap::Nothing); // nothing drawn yet
@@ -434,11 +520,42 @@ mod tests {
         assert_eq!(g.tap(QUIT.x + 5, QUIT.y + 5), Tap::Quit);
         g.at = ROUNDS;
         assert_eq!(g.tap(AGAIN.x + 5, AGAIN.y + 5), Tap::Redraw);
-        assert!(g.choosing_level() && !g.drawing());
+        assert!(g.exercise.is_none() && g.level.is_none() && !g.drawing());
+    }
+    #[test]
+    fn ghost_dots_show_then_hide_then_show_again() {
+        let mut g = Game::new(9, Some(Hand::Left));
+        for i in [1, 0] {
+            g.tap(choice(i).x + 5, choice(i).y + 5);
+        }
+        let ink = |g: &Game, p: P| {
+            let mut s = crate::fb::MemSurface::new();
+            g.draw(&mut s);
+            (-50..50).any(|d| s.get(p.0 as i32 + d, p.1 as i32) != WHITE)
+        };
+        let (a, b) = (g.rounds[0].from, g.rounds[0].to);
+        assert!(g.look_ms() == Some(4000) && !g.drawing() && ink(&g, a));
+        // Nothing but Quit answers while looking.
+        assert_eq!(g.tap(NEXT.x + 5, NEXT.y + 5), Tap::Nothing);
+        g.hide();
+        assert!(g.look_ms().is_none() && g.drawing() && !ink(&g, a));
+        let s = |at, ms| Sample { at, pressure: 1, ms };
+        assert!(g.stroke(vec![s(a, 0), s(b, 500)]) && ink(&g, a));
+        assert_eq!(g.tap(AGAIN.x + 5, AGAIN.y + 5), Tap::Redraw);
+        assert!(g.look_ms().is_some() && ink(&g, a));
+        g.hide();
+        g.stroke(vec![s(a, 0), s(b, 500)]);
+        g.tap(NEXT.x + 5, NEXT.y + 5);
+        assert!(g.at == 1 && g.look_ms().is_some());
+        g.at = ROUNDS;
+        g.looking = false;
+        g.tap(NEXT.x + 5, NEXT.y + 5);
+        assert!(g.at == 0 && g.look_ms().is_some());
     }
     #[test]
     fn a_habit_is_named() {
         let mut g = Game::new(5, Some(Hand::Left));
+        g.exercise = Some(Exercise::Dots);
         g.level = Some(Level::Small);
         g.restart();
         for i in 0..ROUNDS {

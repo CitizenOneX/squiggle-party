@@ -1,7 +1,14 @@
 # rM1-linedraw
 
-A game for practising line drawing on a reMarkable 1. This first version has
-one exercise: join two dots in one stroke, ten times. Each line gets one to
+A game for practising line drawing on a reMarkable 1. There are two
+exercises, of ten lines each:
+
+- **Dot to dot**: join two dots in one stroke.
+- **Ghost lines**: the dots show for 2 to 4 seconds and disappear; draw the
+  line that joined them from memory. This trains judging place, length and
+  angle, and the tips are about those.
+
+Each line gets one to
 three stars, what went well, and one thing to work on. Behind that are two
 scores: how far the line strays from a straight line between its own ends,
 and how close it starts and ends to the dots. A line can be tried again; the
@@ -14,7 +21,7 @@ lines and ask less straightness for three stars.
 
 The game asks once which hand you draw with. It opens with the slant that
 suits that hand and leaves the awkward one for later. The hand can be changed
-where the dots are chosen.
+on the screen where the exercise is chosen.
 
     tools/check.sh [folder]   run the tests on the Mac; draw the screens as PNGs
     tools/play.sh             build, copy to the tablet and start it

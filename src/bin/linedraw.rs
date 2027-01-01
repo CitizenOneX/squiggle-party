@@ -60,12 +60,12 @@ fn events(f: &mut File) -> Vec<(u16, u16, i32)> {
 
 fn keep(g: &Game) -> io::Result<()> {
     let r = &g.rounds[g.at];
-    let (Some((stroke, s)), Some(level)) = (&r.done, g.level) else { return Ok(()) };
+    let (Some((stroke, s)), Some(exercise), Some(level)) = (&r.done, g.exercise, g.level) else { return Ok(()) };
     let t0 = stroke[0].ms;
     let pts: Vec<String> = stroke.iter().map(|p| format!("[{:.1},{:.1},{},{}]", p.at.0, p.at.1, p.pressure, p.ms - t0)).collect();
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let text = format!(
-        "{{\"at\":{at},\"level\":\"{level:?}\",\"try\":{},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"bow\":[{:.2},{:.2}],\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
+        "{{\"at\":{at},\"game\":\"{exercise:?}\",\"level\":\"{level:?}\",\"try\":{},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"bow\":[{:.2},{:.2}],\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
         r.tries, r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.bow.0, s.bow.1, s.wobble, s.over, pts.join(",")
     );
     OpenOptions::new().create(true).append(true).open(STROKES)?.write_all(text.as_bytes())
@@ -98,14 +98,30 @@ fn run() -> io::Result<&'static str> {
     let mut pen_seen: Option<Instant> = None;
     let mut stroke: Option<Vec<Sample>> = None;
     let mut pen_tap: Option<(i32, i32)> = None;
+    // A pen put down when it could not draw does nothing until it is lifted:
+    // one resting on a ghost line's dot must not mark the place.
+    let mut waiting = false;
+    let mut hide_at: Option<Instant> = None;
     let (mut slot, mut finger, mut finger_ok) = (0, (0, 0), false);
     loop {
         let mut fds = [&pen, &touch, &keys].map(|f| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, if hold.timing() { 50 } else { IDLE.as_millis() as i32 }) };
+        let wait = match hide_at {
+            _ if hold.timing() => Duration::from_millis(50),
+            // Rounded up, so as not to wake a moment early and spin.
+            Some(t) => t.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
+            None => IDLE,
+        };
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, wait.as_millis() as i32) };
+        if hide_at.is_some_and(|t| Instant::now() >= t) {
+            hide_at = None;
+            g.hide();
+            // A full refresh: a partial one could leave a trace of the dots.
+            show(&mut fb, &g, UpdateMode::Full)?;
+        }
         if hold.done(now()) {
             return Ok("buttons");
         }
-        if n == 0 && hold.timing() {
+        if n == 0 && wait < IDLE {
             continue;
         }
         if n == 0 {
@@ -141,6 +157,7 @@ fn run() -> io::Result<&'static str> {
                         if !tip {
                             // Lifting ends the stroke; where the pen goes next is no part of it.
                             lifted |= stroke.is_some();
+                            waiting = false;
                             if let Some(p) = pen_tap.take() {
                                 tapped = Some(p);
                             }
@@ -152,10 +169,14 @@ fn run() -> io::Result<&'static str> {
                                 let (x, y) = (d.x.min(r.x), d.y.min(r.y));
                                 Rect::new(x, y, (d.x + d.w).max(r.x + r.w) - x, (d.y + d.h).max(r.y + r.h) - y)
                             }));
+                        } else if waiting {
+                            // Ignored until lifted.
                         } else if pen_tap.is_none() && g.on_button(px.0, px.1) {
                             pen_tap = Some(px);
                         } else if pen_tap.is_none() && g.drawing() && stroke.is_none() {
                             stroke = Some(vec![Sample { at, pressure, ms: now() }]);
+                        } else if pen_tap.is_none() && stroke.is_none() {
+                            waiting = true;
                         }
                     }
                     _ => {}
@@ -196,7 +217,10 @@ fn run() -> io::Result<&'static str> {
             match g.tap(x, y) {
                 Tap::Quit => return Ok("quit"),
                 // A full refresh clears what fast ink leaves behind.
-                Tap::Redraw => show(&mut fb, &g, UpdateMode::Full)?,
+                Tap::Redraw => {
+                    show(&mut fb, &g, UpdateMode::Full)?;
+                    hide_at = g.look_ms().map(|ms| Instant::now() + Duration::from_millis(ms));
+                }
                 Tap::Nothing => {}
             }
             if g.hand != hand {

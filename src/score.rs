@@ -6,6 +6,22 @@ use crate::device::PX_PER_MM;
 
 pub type P = (f32, f32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exercise {
+    /// Join two dots.
+    Dots,
+    /// The dots show for a moment, then the line is drawn from memory.
+    Ghost,
+}
+
+impl Exercise {
+    pub const ALL: [Exercise; 2] = [Exercise::Dots, Exercise::Ghost];
+
+    pub fn name(self) -> &'static str {
+        match self { Exercise::Dots => "Dot to dot", Exercise::Ghost => "Ghost lines" }
+    }
+}
+
 /// How big the dots are, and with that how much is asked of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -24,9 +40,22 @@ impl Level {
     pub fn name(self) -> &'static str {
         match self { Level::Big => "Big dots", Level::Medium => "Medium dots", Level::Small => "Small dots" }
     }
-    /// How far outside the dot (mm) aim falls to nothing.
-    fn aim_room(self) -> f32 {
-        match self { Level::Big => 12.0, Level::Medium => 6.0, Level::Small => 2.5 }
+    /// How far from the middle of a dot (mm) aim is still perfect, and
+    /// where it falls to nothing. From memory, nobody lands on a small dot.
+    fn aim(self, exercise: Exercise) -> (f32, f32) {
+        let dot = self.radius() as f32 / PX_PER_MM;
+        match (exercise, self) {
+            (Exercise::Dots, Level::Big) => (dot, dot + 12.0),
+            (Exercise::Dots, Level::Medium) => (dot, dot + 6.0),
+            (Exercise::Dots, Level::Small) => (dot, dot + 2.5),
+            (Exercise::Ghost, Level::Big) => (8.0, 45.0),
+            (Exercise::Ghost, Level::Medium) => (5.0, 32.0),
+            (Exercise::Ghost, Level::Small) => (3.0, 21.0),
+        }
+    }
+    /// How long a ghost line's dots stay.
+    pub fn look_ms(self) -> u64 {
+        match self { Level::Big => 4000, Level::Medium => 3000, Level::Small => 2000 }
     }
     /// Straying, as a percentage of the length, that is still perfect, and
     /// that scores nothing.
@@ -57,6 +86,12 @@ pub struct Result {
     pub over: f32,
     pub bow: P,
     pub wobble: f32,
+    /// How the whole line sits against the true one: how far its middle is
+    /// moved, how much too long it is (mm), and how far it is turned
+    /// (degrees, clockwise).
+    pub moved: P,
+    pub longer: f32,
+    pub turned: f32,
     pub mm_per_s: f32,
 }
 
@@ -77,7 +112,7 @@ impl Result {
         match (self.stars(), before) {
             (3, _) => "Lovely line!",
             (_, Some(b)) if self.straight >= b.straight + 5.0 => "Straighter than last time!",
-            (_, Some(b)) if self.aim >= b.aim + 5.0 => "Closer to the dots than last time!",
+            (_, Some(b)) if self.aim >= b.aim + 5.0 => "Closer than last time!",
             _ if self.aim >= CLEAN => "Great aim!",
             _ if self.straight >= CLEAN => "Nice and straight!",
             (2, _) => "Good line!",
@@ -124,7 +159,7 @@ fn scale(v: f32, best: f32, worst: f32) -> f32 {
 }
 
 /// None if the stroke is too short to be an attempt at the line.
-pub fn score(stroke: &[Sample], from: P, to: P, level: Level) -> Option<Result> {
+pub fn score(stroke: &[Sample], from: P, to: P, exercise: Exercise, level: Level) -> Option<Result> {
     let mut pts: Vec<P> = stroke.iter().map(|s| s.at).collect();
     let (first, last) = (*pts.first()?, *pts.last()?);
     if dist(first, last) < 0.4 * dist(from, to) {
@@ -149,7 +184,7 @@ pub fn score(stroke: &[Sample], from: P, to: P, level: Level) -> Option<Result> 
     let stray = rms(&mut off.iter().copied());
 
     let dot = level.radius() as f32 / PX_PER_MM;
-    let off_dot = |mm: f32| scale(mm, dot, dot + level.aim_room());
+    let off_dot = |mm: f32| scale(mm, level.aim(exercise).0, level.aim(exercise).1);
     // Straightness is judged against the length: a 1 mm bow in a 3 cm line
     // is plain to see, in a 15 cm one it is hardly there.
     let straight = scale(100.0 * stray / (length / PX_PER_MM), level.stray().0, level.stray().1);
@@ -158,10 +193,28 @@ pub fn score(stroke: &[Sample], from: P, to: P, level: Level) -> Option<Result> 
     let bow = (normal.0 * k, normal.1 * k);
     // Misses are told from the edge of the dot.
     let edge = |mm: f32| (mm - dot).max(0.5).ceil();
+    let moved = (((first.0 + last.0) - (from.0 + to.0)) / 2.0 / PX_PER_MM, ((first.1 + last.1) - (from.1 + to.1)) / 2.0 / PX_PER_MM);
+    let longer = (chord - length) / PX_PER_MM;
+    let turned = ((last.1 - first.1).atan2(last.0 - first.0) - along.1.atan2(along.0)).to_degrees();
+    let turned = (turned + 180.0).rem_euclid(360.0) - 180.0;
     let note = if aim >= CLEAN && straight >= CLEAN {
-        "Straight, and right on the dots.".to_string()
-    } else if straight <= aim {
+        if exercise == Exercise::Ghost { "Straight, and just where it was." } else { "Straight, and right on the dots." }.to_string()
+    // From memory, where the line went matters before how straight it is.
+    } else if straight <= aim && (exercise == Exercise::Dots || aim >= CLEAN) {
         if k.abs() * 0.73 >= wobble { format!("It bows {} by {:.1} mm.", way(bow), k.abs()) } else { "A bit wobbly: try one quicker sweep from the arm.".to_string() }
+    } else if exercise == Exercise::Ghost {
+        // The biggest of the three ways to miss, by how far each moves the ends.
+        let by = [moved.0.hypot(moved.1), longer.abs() / 2.0, (turned.to_radians().abs() / 2.0).sin() * length / PX_PER_MM];
+        if by[0] >= by[1] && by[0] >= by[2] {
+            format!("It sits {:.0} mm too far {}.", by[0], way(moved))
+        } else if by[1] >= by[2] {
+            format!("It is {:.0} mm too {}.", longer.abs(), if longer > 0.0 { "long" } else { "short" })
+        } else {
+            // Said as a tilt of the line on the page, whichever way it was drawn.
+            let steep = |v: P| v.1.abs().atan2(v.0.abs());
+            let drawn = (last.0 - first.0, last.1 - first.1);
+            format!("It is {:.0} degrees too {}.", turned.abs(), if steep(drawn) > steep(along) { "steep" } else { "flat" })
+        }
     } else if over >= 0.8 * end && end >= start {
         format!("It runs {:.0} mm past the dot.", edge(over))
     } else if over <= -0.8 * end && end >= start {
@@ -172,7 +225,7 @@ pub fn score(stroke: &[Sample], from: P, to: P, level: Level) -> Option<Result> 
         format!("It ends {:.0} mm to the side of the dot.", edge(end))
     };
     let secs = (stroke[stroke.len() - 1].ms.saturating_sub(stroke[0].ms) as f32 / 1000.0).max(0.001);
-    Some(Result { aim, straight, note, start, end, over, bow, wobble, mm_per_s: chord / PX_PER_MM / secs })
+    Some(Result { aim, straight, note, start, end, over, bow, wobble, moved, longer, turned, mm_per_s: chord / PX_PER_MM / secs })
 }
 
 #[cfg(test)]
@@ -191,7 +244,7 @@ mod tests {
     #[test]
     fn a_perfect_line_either_way() {
         for s in [stroke(line), stroke(|t| line(1.0 - t))] {
-            let r = score(&s, A, B, Level::Small).unwrap();
+            let r = score(&s, A, B, Exercise::Dots, Level::Small).unwrap();
             assert!(r.aim > 99.9 && r.straight > 99.9, "{r:?}");
             assert!(r.stars() == 3 && r.praise(None) == "Lovely line!");
         }
@@ -201,33 +254,48 @@ mod tests {
         // y grows downwards, so adding to y sags. The same whichever way it is drawn.
         let sag = |t: f32| (line(t).0, 800.0 + 36.0 * 4.0 * t * (1.0 - t));
         for s in [stroke(sag), stroke(|t| sag(1.0 - t))] {
-            let r = score(&s, A, B, Level::Small).unwrap();
+            let r = score(&s, A, B, Exercise::Dots, Level::Small).unwrap();
             assert!((r.bow.0.hypot(r.bow.1) - 36.0 / PX_PER_MM).abs() < 0.1 && r.wobble < 0.1, "{r:?}");
             assert_eq!(r.note, "It bows down by 4.0 mm.");
         }
-        let r = score(&stroke(|t| (500.0 - 40.0 * 4.0 * t * (1.0 - t), 300.0 + 900.0 * t)), (500.0, 300.0), (500.0, 1200.0), Level::Small).unwrap();
+        let r = score(&stroke(|t| (500.0 - 40.0 * 4.0 * t * (1.0 - t), 300.0 + 900.0 * t)), (500.0, 300.0), (500.0, 1200.0), Exercise::Dots, Level::Small).unwrap();
         assert!(r.note.starts_with("It bows left"), "{r:?}");
     }
     #[test]
     fn wobble_is_not_bow() {
-        let r = score(&stroke(|t| (line(t).0, 800.0 + 20.0 * (t * 40.0).sin())), A, B, Level::Small).unwrap();
+        let r = score(&stroke(|t| (line(t).0, 800.0 + 20.0 * (t * 40.0).sin())), A, B, Exercise::Dots, Level::Small).unwrap();
         assert!(r.wobble > r.bow.0.hypot(r.bow.1) && r.note.starts_with("A bit wobbly"), "{r:?}");
     }
     #[test]
     fn a_straight_line_that_misses_keeps_its_straightness() {
-        let long = score(&stroke(|t| (200.0 + 960.0 * t, 800.0)), A, B, Level::Small).unwrap();
+        let long = score(&stroke(|t| (200.0 + 960.0 * t, 800.0)), A, B, Exercise::Dots, Level::Small).unwrap();
         assert!(long.straight > 99.0 && long.aim < 60.0 && long.over > 6.0, "{long:?}");
-        let tilted = score(&stroke(|t| (line(t).0, 800.0 + 90.0 * t)), A, B, Level::Small).unwrap();
+        let tilted = score(&stroke(|t| (line(t).0, 800.0 + 90.0 * t)), A, B, Exercise::Dots, Level::Small).unwrap();
         assert!(tilted.straight > 99.0 && tilted.note.contains("to the side"), "{tilted:?}");
     }
     #[test]
     fn bigger_dots_forgive_more() {
         // 3 mm past the dot's middle, with a 1.5 mm bow.
         let s = stroke(|t| (200.0 + 927.0 * t, 800.0 + 13.0 * 4.0 * t * (1.0 - t)));
-        let [big, medium, small] = Level::ALL.map(|l| score(&s, A, B, l).unwrap());
+        let [big, medium, small] = Level::ALL.map(|l| score(&s, A, B, Exercise::Dots, l).unwrap());
         assert!(big.aim > 99.9 && medium.aim < big.aim && small.aim < medium.aim);
         assert!(big.straight > medium.straight && medium.straight > small.straight);
         assert!(small.note.contains("past the dot"), "{small:?}");
+    }
+    #[test]
+    fn a_line_from_memory_is_judged_as_a_whole() {
+        let ghost = |f: &dyn Fn(f32) -> P| score(&stroke(f), A, B, Exercise::Ghost, Level::Small).unwrap();
+        assert_eq!(ghost(&line).stars(), 3);
+        // 100 px is 11 mm; 900 px is 101 mm.
+        assert_eq!(ghost(&|t| (line(t).0, 900.0)).note, "It sits 11 mm too far down.");
+        assert_eq!(ghost(&|t| (100.0 + 1100.0 * t, 800.0)).note, "It is 22 mm too long.");
+        let low_and_bowed = ghost(&|t| (line(t).0, 870.0 + 50.0 * 4.0 * t * (1.0 - t)));
+        assert!(low_and_bowed.straight < low_and_bowed.aim && low_and_bowed.note.starts_with("It sits"), "{low_and_bowed:?}");
+        let tilt = |t: f32| (200.0 + 900.0 * t, 650.0 + 300.0 * t);
+        for r in [ghost(&tilt), ghost(&|t| tilt(1.0 - t))] {
+            assert_eq!(r.note, "It is 18 degrees too steep.");
+            assert!((r.turned - 18.4).abs() < 0.1, "{r:?}");
+        }
     }
     #[test]
     fn ways_in_words() {
@@ -235,7 +303,7 @@ mod tests {
     }
     #[test]
     fn a_dab_is_not_an_attempt() {
-        assert!(score(&stroke(|t| (200.0 + 50.0 * t, 800.0)), A, B, Level::Small).is_none());
-        assert!(score(&[], A, B, Level::Small).is_none());
+        assert!(score(&stroke(|t| (200.0 + 50.0 * t, 800.0)), A, B, Exercise::Dots, Level::Small).is_none());
+        assert!(score(&[], A, B, Exercise::Dots, Level::Small).is_none());
     }
 }
