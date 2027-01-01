@@ -45,8 +45,7 @@ Add the name to `enum Mini`, and the compiler finds most other places in
 | `draw`, `ink` | The whole page, and only what is new. They must agree to the pixel |
 | `demo` | How much of the perfect go the instructions show |
 
-"Pick a game" has room for 20 (`mini_at` in `src/app.rs`). There are 20 now:
-**the next game needs a second page**, or smaller tiles.
+"Pick a game" makes pages of 12 by itself (`A_PAGE` in `src/app.rs`).
 
 Also: `speed` and `care` in `examples/pictures.rs`, the README (the count at
 the top, and a picture with a line), and the description on GitHub once merged.

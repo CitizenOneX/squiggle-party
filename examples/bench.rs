@@ -17,7 +17,8 @@ fn main() {
     time(&a, "pick");
     for i in 0..linedraw::mini::Mini::ALL.len() as i32 {
         let t = Instant::now();
-        a.tap(200 + 311 * (i % 4), 300 + 332 * (i / 4));
+        for _ in 0..i / 12 { a.tap(1100, 1760); }
+        a.tap(200 + 418 * (i % 3), 300 + 372 * (i % 12 / 3));
         println!("game {i} made in {} ms", t.elapsed().as_millis());
         time(&a, "  intro");
         a.tap(700, 1720);
