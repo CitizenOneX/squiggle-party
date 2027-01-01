@@ -1,0 +1,19 @@
+[package]
+name = "linedraw"
+version = "0.0.1"
+edition = "2021"
+description = "A line-drawing practice game for the reMarkable 1"
+publish = false
+
+[dependencies]
+libc = "0.2"
+fontdue = "0.9"
+
+[dev-dependencies]
+png = "0.17"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

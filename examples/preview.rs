@@ -1,0 +1,40 @@
+//! Draws the game's screens to PNG files on the Mac, with made-up strokes.
+//! Usage: tools/check.sh <folder>
+
+use linedraw::device::{SCREEN_H, SCREEN_W};
+use linedraw::fb::MemSurface;
+use linedraw::game::{Game, ROUNDS};
+use linedraw::score::Sample;
+
+fn save(g: &Game, path: String) {
+    let mut s = MemSurface::new();
+    g.draw(&mut s);
+    let grey: Vec<u8> = s.pixels.iter().map(|p| ((p & 31) * 255 / 31) as u8).collect();
+    let mut e = png::Encoder::new(std::fs::File::create(path).unwrap(), SCREEN_W as u32, SCREEN_H as u32);
+    e.set_color(png::ColorType::Grayscale);
+    e.write_header().unwrap().write_image_data(&grey).unwrap();
+}
+
+fn main() {
+    let dir = std::env::args().nth(1).expect("a folder for the pictures");
+    let mut g = Game::new(20270101);
+    save(&g, format!("{dir}/1-start.png"));
+    for i in 0..ROUNDS {
+        let (a, b) = (g.rounds[i].from, g.rounds[i].to);
+        let n = 150;
+        let stroke = (0..=n).map(|j| {
+            let t = j as f32 / n as f32;
+            let off = [30.0, -12.0, 6.0][i % 3] * 4.0 * t * (1.0 - t) + [1.0, 5.0][i % 2] * (t * 37.0).sin();
+            let u = t * 1.03;
+            let len = (b.0 - a.0).hypot(b.1 - a.1);
+            let at = (a.0 + (b.0 - a.0) * u - (b.1 - a.1) / len * off, a.1 + (b.1 - a.1) * u + (b.0 - a.0) / len * off);
+            Sample { at, pressure: 2000, ms: j * 6 }
+        }).collect();
+        g.stroke(stroke);
+        if i == 0 {
+            save(&g, format!("{dir}/2-result.png"));
+        }
+        g.tap(1000, 1760);
+    }
+    save(&g, format!("{dir}/3-summary.png"));
+}

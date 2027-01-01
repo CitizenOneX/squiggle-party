@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs ON THE TABLET when the game ends: bring back the tablet's own
+# interface, unless an rM1cc session has just taken the screen.
+OWNER="$(cat /run/rm1cc.owner 2>/dev/null)"
+[ -n "$OWNER" ] && kill -0 "$OWNER" 2>/dev/null && exit 0
+# xochitl may start only 4 times in 10 minutes; past that the tablet
+# reboots. Clearing the count first avoids it.
+systemctl reset-failed xochitl
+systemctl --no-block start xochitl

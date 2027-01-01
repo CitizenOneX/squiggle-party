@@ -1,0 +1,200 @@
+//! The game on the tablet: reads the pen, a finger and the buttons, draws
+//! to the screen. Start it with tools/launch, which puts the tablet's own
+//! interface away and brings it back afterwards.
+
+use linedraw::chord::DoublePress;
+use linedraw::device::*;
+use linedraw::fb::*;
+use linedraw::game::{ink, Game, Tap};
+use linedraw::score::Sample;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Every scored stroke is added here, to tune the scoring from real lines.
+const STROKES: &str = "/home/root/linedraw/strokes.jsonl";
+/// Left alone this long, the game ends, so the tablet can sleep again.
+const IDLE: Duration = Duration::from_secs(600);
+/// A finger counts only this long after the pen was last near the screen:
+/// before that it is probably the drawing hand.
+const PALM: Duration = Duration::from_millis(700);
+
+const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
+const LEFT: u16 = 105;
+const RIGHT: u16 = 106;
+const EVIOCGRAB: u32 = 0x4004_4590;
+const EVIOCGKEY_96: u32 = 0x8060_4518;
+
+fn buttons_down(keys: &File) -> bool {
+    let mut bits = [0u8; 96];
+    let ok = unsafe { libc::ioctl(keys.as_raw_fd(), EVIOCGKEY_96 as _, bits.as_mut_ptr()) } >= 0;
+    ok && [LEFT, RIGHT].iter().any(|k| bits[*k as usize / 8] & (1 << (k % 8)) != 0)
+}
+
+/// Keep the buttons to ourselves, so that rM1cc's starter, which is always
+/// listening, does not act on them. Only while none is held: a listener
+/// that saw a press but not its release would think it held for ever.
+fn grab_buttons(keys: &File) {
+    for _ in 0..100 {
+        if !buttons_down(keys) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if unsafe { libc::ioctl(keys.as_raw_fd(), EVIOCGRAB as _, 1) } != 0 {
+        eprintln!("linedraw: the buttons are shared: {}", io::Error::last_os_error());
+    }
+}
+
+fn events(f: &mut File) -> Vec<(u16, u16, i32)> {
+    let mut buf = [0u8; 16 * 128];
+    let n = f.read(&mut buf).unwrap_or(0);
+    let half = |e: &[u8], i: usize| u16::from_le_bytes([e[i], e[i + 1]]);
+    buf[..n].chunks_exact(16).map(|e| (half(e, 8), half(e, 10), i32::from_le_bytes([e[12], e[13], e[14], e[15]]))).collect()
+}
+
+fn keep(g: &Game) -> io::Result<()> {
+    let r = &g.rounds[g.at];
+    let Some((stroke, s)) = &r.done else { return Ok(()) };
+    let t0 = stroke[0].ms;
+    let pts: Vec<String> = stroke.iter().map(|p| format!("[{:.1},{:.1},{},{}]", p.at.0, p.at.1, p.pressure, p.ms - t0)).collect();
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let text = format!(
+        "{{\"at\":{at},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"bow\":{:.2},\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
+        r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.bow, s.wobble, s.over, pts.join(",")
+    );
+    OpenOptions::new().create(true).append(true).open(STROKES)?.write_all(text.as_bytes())
+}
+
+fn show(fb: &mut Framebuffer, g: &Game, mode: UpdateMode) -> io::Result<()> {
+    g.draw(fb);
+    let marker = fb.update(Rect::SCREEN, Waveform::Gc16, mode)?;
+    fb.wait(marker)
+}
+
+fn run() -> io::Result<&'static str> {
+    let mut fb = Framebuffer::open()?;
+    let (mut pen, mut touch, mut keys) = (File::open(PEN_PATH)?, File::open(TOUCH_PATH)?, File::open(KEYS_PATH)?);
+    grab_buttons(&keys);
+    let began = Instant::now();
+    let now = || began.elapsed().as_millis() as u64;
+    let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+    let mut g = Game::new(seed);
+    show(&mut fb, &g, UpdateMode::Full)?;
+
+    let mut chord = DoublePress::default();
+    let (mut raw, mut pressure, mut tip) = ((0, 0), 0, false);
+    let mut pen_near = false;
+    let mut pen_seen: Option<Instant> = None;
+    let mut stroke: Option<Vec<Sample>> = None;
+    let mut pen_tap: Option<(i32, i32)> = None;
+    let (mut slot, mut finger, mut finger_ok) = (0, (0, 0), false);
+    loop {
+        let mut fds = [&pen, &touch, &keys].map(|f| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, IDLE.as_millis() as i32) };
+        if n == 0 {
+            return Ok("left alone");
+        }
+        if n < 0 {
+            continue;
+        }
+        if fds.iter().any(|f| f.revents & (libc::POLLERR | libc::POLLHUP) != 0) {
+            return Err(io::Error::other("an input device went away"));
+        }
+        let mut tapped: Option<(i32, i32)> = None;
+        if fds[2].revents != 0 {
+            for (kind, code, value) in events(&mut keys) {
+                if kind == EV_KEY && value != 2 && (code == LEFT || code == RIGHT) && chord.key(code == LEFT, value == 1, now()) {
+                    return Ok("buttons");
+                }
+            }
+        }
+        if fds[0].revents != 0 {
+            let mut dirty: Option<Rect> = None;
+            let mut lifted = false;
+            for (kind, code, value) in events(&mut pen) {
+                match (kind, code) {
+                    (EV_ABS, 0) => raw.0 = value,
+                    (EV_ABS, 1) => raw.1 = value,
+                    (EV_ABS, 24) => pressure = value,
+                    (EV_KEY, 320) => pen_near = value == 1,
+                    (EV_KEY, 330) => tip = value == 1,
+                    (EV_SYN, _) => {
+                        let at = pen_to_screen_fine(raw.0, raw.1);
+                        let px = (at.0 as i32, at.1 as i32);
+                        if !tip {
+                            // Lifting ends the stroke; where the pen goes next is no part of it.
+                            lifted |= stroke.is_some();
+                            if let Some(p) = pen_tap.take() {
+                                tapped = Some(p);
+                            }
+                        } else if let Some(s) = stroke.as_mut().filter(|_| !lifted) {
+                            let last = s[s.len() - 1].at;
+                            s.push(Sample { at, pressure, ms: now() });
+                            let r = ink(&mut fb, last, at);
+                            dirty = Some(dirty.map_or(r, |d| {
+                                let (x, y) = (d.x.min(r.x), d.y.min(r.y));
+                                Rect::new(x, y, (d.x + d.w).max(r.x + r.w) - x, (d.y + d.h).max(r.y + r.h) - y)
+                            }));
+                        } else if pen_tap.is_none() && g.on_button(px.0, px.1) {
+                            pen_tap = Some(px);
+                        } else if pen_tap.is_none() && g.drawing() && stroke.is_none() {
+                            stroke = Some(vec![Sample { at, pressure, ms: now() }]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            pen_seen = Some(Instant::now());
+            if let Some(r) = dirty.and_then(Rect::clipped) {
+                fb.update(r, Waveform::A2, UpdateMode::Partial)?;
+            }
+            if lifted {
+                if g.stroke(stroke.take().unwrap_or_default()) {
+                    if let Err(e) = keep(&g) {
+                        eprintln!("linedraw: {STROKES}: {e}");
+                    }
+                }
+                show(&mut fb, &g, UpdateMode::Partial)?;
+            }
+        }
+        if fds[1].revents != 0 {
+            let palm = pen_near || pen_seen.is_some_and(|t| t.elapsed() < PALM);
+            for (kind, code, value) in events(&mut touch) {
+                match (kind, code) {
+                    (EV_ABS, 47) => slot = value,
+                    (EV_ABS, 57) if value >= 0 => finger_ok = slot == 0 && !palm,
+                    (EV_ABS, 57) => {
+                        if std::mem::take(&mut finger_ok) && slot == 0 && !palm {
+                            tapped = Some(touch_to_screen(finger.0, finger.1));
+                        }
+                    }
+                    (EV_ABS, 53) if slot == 0 => finger.0 = value,
+                    (EV_ABS, 54) if slot == 0 => finger.1 = value,
+                    _ => {}
+                }
+            }
+        }
+        if let Some((x, y)) = tapped {
+            match g.tap(x, y) {
+                Tap::Quit => return Ok("quit"),
+                // A full refresh clears what fast ink leaves behind.
+                Tap::Redraw => show(&mut fb, &g, UpdateMode::Full)?,
+                Tap::Nothing => {}
+            }
+        }
+    }
+}
+
+fn main() {
+    match run() {
+        Ok(why) => println!("linedraw: ended ({why})"),
+        Err(e) => {
+            eprintln!("linedraw: {e}");
+            std::process::exit(1);
+        }
+    }
+}
