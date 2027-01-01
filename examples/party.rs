@@ -57,6 +57,8 @@ fn main() {
     save(&a, "b-length");
     a.tap(700, 1400);
     save(&a, "b-pick");
+    a.tap(1100, 1760);
+    save(&a, "b-pick2");
 
     // Every game, then the screens after it, with a few players.
     let ui = Ui::default();

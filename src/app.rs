@@ -65,8 +65,8 @@ enum Screen {
     /// Who joins the party.
     Join,
     Length,
-    /// One mini-game, chosen by name.
-    Pick,
+    /// One mini-game, chosen by name, on one of several pages.
+    Pick(usize),
     Party(Box<Party>),
     Practice(Box<Game>),
 }
@@ -101,6 +101,8 @@ enum B {
     Games(usize),
     PickOne,
     Mini(usize),
+    /// To another page of mini-games.
+    Page(usize),
     Back,
 }
 
@@ -134,8 +136,11 @@ fn piece_at(i: usize) -> Rect {
 fn tile(i: usize) -> Rect {
     Rect::new(90 + 418 * (i as i32 % 3), 230 + 440 * (i as i32 / 3), 388, 410)
 }
+/// How many mini-games there are on a page.
+const A_PAGE: usize = 12;
 fn mini_at(i: usize) -> Rect {
-    Rect::new(90 + 311 * (i as i32 % 4), 190 + 332 * (i as i32 / 4), 291, 312)
+    let i = (i % A_PAGE) as i32;
+    Rect::new(90 + 418 * (i % 3), 195 + 372 * (i / 3), 388, 352)
 }
 
 impl App {
@@ -216,8 +221,15 @@ impl App {
                 out.push(b(TOP, "Back", B::Back));
                 out
             }
-            Screen::Pick => {
-                let mut out: Vec<_> = (0..Mini::ALL.len()).map(|i| (mini_at(i), String::new(), B::Mini(i))).collect();
+            Screen::Pick(page) => {
+                let n = Mini::ALL.len();
+                let mut out: Vec<_> = (page * A_PAGE..n.min((page + 1) * A_PAGE)).map(|i| (mini_at(i), String::new(), B::Mini(i))).collect();
+                if *page > 0 {
+                    out.push(b(Rect::new(90, 1705, 420, 120), "Page before", B::Page(page - 1)));
+                }
+                if (page + 1) * A_PAGE < n {
+                    out.push(b(Rect::new(SCREEN_W - 510, 1705, 420, 120), "More games", B::Page(page + 1)));
+                }
                 out.push(b(TOP, "Back", B::Back));
                 out
             }
@@ -293,14 +305,15 @@ impl App {
                 return Act::Fast(r.with(Rect::new(240, 1620, 930, 190)));
             }
             B::Next => self.screen = Screen::Length,
-            B::PickOne => self.screen = Screen::Pick,
+            B::PickOne => self.screen = Screen::Pick(0),
+            B::Page(page) => self.screen = Screen::Pick(page),
             B::Games(n) => {
                 let games = Party::mix(n, self.joined.len(), &mut self.rng);
                 self.start(games);
             }
             B::Mini(i) if !self.enough(Mini::ALL[i]) => return Act::None,
             B::Mini(i) => self.start(vec![Mini::ALL[i]]),
-            B::Back => self.screen = if matches!(self.screen, Screen::Pick) { Screen::Length } else { Screen::Join },
+            B::Back => self.screen = if matches!(self.screen, Screen::Pick(_)) { Screen::Length } else { Screen::Join },
             _ => return Act::None,
         }
         Act::Full
@@ -574,7 +587,11 @@ impl App {
                 title(s, "How long?");
                 text.draw(s, 90, 260, "A surprise mix of mini-games. The last one counts double!", 56.0, BLACK);
             }
-            Screen::Pick => title(s, "Pick a game"),
+            Screen::Pick(page) => {
+                title(s, "Pick a game");
+                let of = format!("{} of {}", page + 1, Mini::ALL.len().div_ceil(A_PAGE));
+                text.centred(s, mid, 1785, &of, 60.0, BLACK);
+            }
             Screen::Party(_) | Screen::Practice(_) => {}
         }
         for (r, label, b) in self.buttons() {
@@ -608,8 +625,8 @@ impl App {
                         for (a, b) in [((x, y), (x1, y)), ((x, y1), (x1, y1)), ((x, y), (x, y1)), ((x1, y), (x1, y1))] {
                             line(s, a, b, 4, BLACK, 16);
                         }
-                        text.centred(s, r.x + r.w / 2, r.y + 120, "Needs 3", 64.0, BLACK);
-                        text.centred(s, r.x + r.w / 2, r.y + 185, "players", 64.0, BLACK);
+                        text.centred(s, r.x + r.w / 2, r.y + 140, "Needs 3", 64.0, BLACK);
+                        text.centred(s, r.x + r.w / 2, r.y + 210, "players", 64.0, BLACK);
                         text.centred(s, r.x + r.w / 2, r.y + r.h - 20, mini.name(), text.fit(mini.name(), 54.0, r.w - 20), BLACK);
                         continue;
                     }
@@ -697,9 +714,41 @@ mod tests {
             }
             press(&mut a, B::Next);
             press(&mut a, B::PickOne);
-            assert!(a.buttons().iter().all(|b| b.0.clipped() == Some(b.0)));
+            for page in 1..=blind / A_PAGE {
+                press(&mut a, B::Page(page));
+            }
             assert_eq!(press(&mut a, B::Mini(blind)) == Act::Full, n == 3);
         }
+    }
+
+    #[test]
+    fn every_game_is_on_one_of_the_pages() {
+        let mut a = App::new(3, crate::players::read_profiles("0\tright\tBig\tdog\tP\n"), vec![], vec![]);
+        for b in [B::Party, B::Who(0), B::Next, B::PickOne] {
+            press(&mut a, b);
+        }
+        let mut seen = Vec::new();
+        for page in 0.. {
+            let buttons = a.buttons();
+            for (i, x) in buttons.iter().enumerate() {
+                assert_eq!(x.0.clipped(), Some(x.0));
+                // None over another.
+                for y in &buttons[..i] {
+                    let both = x.0.with(y.0);
+                    assert!(both.w >= x.0.w + y.0.w || both.h >= x.0.h + y.0.h, "{:?} {:?}", x.2, y.2);
+                }
+            }
+            seen.extend(buttons.iter().filter_map(|b| if let B::Mini(i) = b.2 { Some(i) } else { None }));
+            if !buttons.iter().any(|b| b.2 == B::Page(page + 1)) {
+                break;
+            }
+            press(&mut a, B::Page(page + 1));
+        }
+        assert_eq!(seen, (0..Mini::ALL.len()).collect::<Vec<_>>());
+        // And back the same way.
+        press(&mut a, B::Page(0));
+        press(&mut a, B::Mini(0));
+        assert!(matches!(a.screen, Screen::Party(_)));
     }
 
     /// Plays whole parties by tapping what is there and drawing perfectly or not at all.
