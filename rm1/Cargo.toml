@@ -1,0 +1,9 @@
+[package]
+name = "rm1"
+version = "0.0.1"
+edition = "2021"
+description = "The reMarkable 1's e-ink panel and input devices, for apps that have the whole screen"
+publish = false
+
+[dependencies]
+libc = "0.2"

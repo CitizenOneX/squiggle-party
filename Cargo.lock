@@ -140,6 +140,7 @@ dependencies = [
  "gif",
  "libc",
  "png",
+ "rm1",
 ]
 
 [[package]]
@@ -173,6 +174,13 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
+]
+
+[[package]]
+name = "rm1"
+version = "0.0.1"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
