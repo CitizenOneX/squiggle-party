@@ -1,9 +1,9 @@
 # Squiggle Party
 
 A party game for the reMarkable 1. Up to eight people pass the tablet round
-and battle it out in thirteen drawing mini-games.
+and battle it out in seventeen drawing mini-games.
 
-<p align="center"><img src="docs/img/party.gif" width="380" alt="A short party: three players lasso sheep, cross a minefield and draw worms, and one of them wins"></p>
+<p align="center"><img src="docs/img/party.gif" width="380" alt="A short party: three players eat a cake, steer a hamster through a maze and jump over puddles, and one of them wins"></p>
 
 It began as a way to practise drawing lines and curves. What keeps children
 drawing, it turned out, is playing *with* them: turns are short, somebody is
@@ -30,8 +30,10 @@ always about to lose the lead, and the practice happens by itself.
 
 ## The mini-games
 
-| <img src="docs/img/race.png" width="190" alt="Grand Prix"> | <img src="docs/img/mirror.png" width="190" alt="Mirror, Mirror"> | <img src="docs/img/slice.png" width="190" alt="Fair Shares"> | <img src="docs/img/mines.png" width="190" alt="Minefield"> |
+| <img src="docs/img/munch.png" width="190" alt="Munch!"> | <img src="docs/img/maze.png" width="190" alt="Hamster Maze"> | <img src="docs/img/puddles.png" width="190" alt="Muddy Puddles"> | <img src="docs/img/squash.png" width="190" alt="Squashy Snakes"> |
 |:-:|:-:|:-:|:-:|
+| **Munch!**<br>Your piece eats all it touches. Every last crumb! | **Hamster Maze**<br>Ride a hamster on a Segway to the sunflower. | **Muddy Puddles**<br>Lift the pen to jump over the mud. | **Squashy Snakes**<br>Press hard for the fat bits, softly for the thin. |
+| <img src="docs/img/race.png" width="190" alt="Grand Prix"> | <img src="docs/img/mirror.png" width="190" alt="Mirror, Mirror"> | <img src="docs/img/slice.png" width="190" alt="Fair Shares"> | <img src="docs/img/mines.png" width="190" alt="Minefield"> |
 | **Grand Prix**<br>Race along a winding road. Leaving it costs 2 seconds. | **Mirror, Mirror**<br>Draw the missing half before time runs out. | **Fair Shares**<br>One cut each: two equal halves. | **Minefield**<br>See the mines, then sneak past from memory. |
 | <img src="docs/img/lasso.png" width="190" alt="Sheep Lasso"> | <img src="docs/img/snail.png" width="190" alt="Dizzy Snail"> | <img src="docs/img/flash.png" width="190" alt="Flash!"> | <img src="docs/img/stars.png" width="190" alt="Star Chaser"> |
 | **Sheep Lasso**<br>One loop around the sheep. No wolves! | **Dizzy Snail**<br>Spiral out without touching your own line. | **Flash!**<br>It shows for a moment. Draw it from memory. | **Star Chaser**<br>Join the stars in order, against the clock. |
@@ -48,7 +50,8 @@ looking, and then everybody votes.
 With geometry, on the tablet. There is no machine learning, no account and no
 network connection, and nothing leaves the tablet.
 
-The digitizer reports where the pen is about 200 times a second, so the game
+The digitizer reports where the pen is, and how hard it presses, about 200
+times a second, so the game
 has the line itself and need not recognise a picture of one. It then measures
 what matters in each game: how much the distance from a circle's middle
 varies, what share of a fish lies on each side of a cut, how far on average a
@@ -144,6 +147,7 @@ To add a mini-game, add a variant to `Mini` and `Puzzle` in
 [`src/mini.rs`](src/mini.rs), with how its page is made, drawn and scored, and
 its `ideal` solution, which the demonstration and the tests use. The rest:
 
+- [`src/critters.rs`](src/critters.rs): what moves with the pen, mazes, puddles, snakes
 - [`src/party.rs`](src/party.rs): turns, places, coins, the board
 - [`src/app.rs`](src/app.rs): the way in, and the players
 - [`src/art.rs`](src/art.rs): the pieces, as small vector pictures

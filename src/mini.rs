@@ -4,6 +4,7 @@
 
 use crate::art::{ball, fill, lines, picture, spikes, thick, MINE, SHEEP, WOLF};
 use crate::bumps::{self, Shape, Track};
+use crate::critters::{self, brush, draw_puddle, draw_road, Clip, Ground, Maze, Puddle, Snake, Sprite, HAMSTER, MUNCHER, TREATS};
 use crate::device::{PX_PER_MM, SCREEN_W};
 use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
 use crate::game::{disc, dot, line, path, Rng};
@@ -27,10 +28,15 @@ pub enum Mini {
     Twins,
     Lasso,
     Blind,
+    Munch,
+    Maze,
+    Puddles,
+    Squash,
 }
 
 impl Mini {
-    pub const ALL: [Mini; 13] = [
+    pub const ALL: [Mini; 17] = [
+        Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash,
         Mini::Race, Mini::Mirror, Mini::Slice, Mini::Mines, Mini::Lasso, Mini::Snail, Mini::Flash,
         Mini::Stars, Mini::Coaster, Mini::Shapes, Mini::Tightrope, Mini::Twins, Mini::Blind,
     ];
@@ -50,6 +56,10 @@ impl Mini {
             Mini::Twins => "Twin Worms",
             Mini::Lasso => "Sheep Lasso",
             Mini::Blind => "Eyes Shut!",
+            Mini::Munch => "Munch!",
+            Mini::Maze => "Hamster Maze",
+            Mini::Puddles => "Muddy Puddles",
+            Mini::Squash => "Squashy Snakes",
         }
     }
 
@@ -69,6 +79,10 @@ impl Mini {
             Mini::Twins => &["Every worm has a twin,", "exactly as long. But the twins have lost", "their bodies! Draw them back on."],
             Mini::Lasso => &["One loop around all the sheep.", "Leave the wolves outside!"],
             Mini::Blind => &["Draw with your eyes shut!", "Then everyone picks the best one."],
+            Mini::Munch => &["Eat it all up, every last crumb,", "as fast as you can!"],
+            Mini::Maze => &["Ride through the maze to the sunflower.", "Quick! But every wall you bump into", "costs points."],
+            Mini::Puddles => &["Run to the finish! To jump over", "a puddle, lift the pen and land", "on the other side. Splat costs 2 seconds."],
+            Mini::Squash => &["Fill the snakes, each in one go.", "Press hard where they are fat,", "and very softly where they are thin."],
         }
     }
 
@@ -85,6 +99,7 @@ impl Mini {
             Mini::Flash => Some(40_000),
             Mini::Snail => Some(25_000),
             Mini::Blind => Some(25_000),
+            Mini::Munch => Some(35_000),
             _ => None,
         }
     }
@@ -151,6 +166,10 @@ enum Puzzle {
     Twins(Vec<(P, P, P)>),
     Lasso { sheep: Vec<P>, wolves: Vec<P>, loop_: Vec<P> },
     Blind(&'static str),
+    Munch { treat: &'static str, crumbs: Vec<u32>, r: f32 },
+    Maze(Maze),
+    Puddles { road: Vec<P>, half: f32, at: Vec<Puddle>, ground: Ground },
+    Squash(Vec<Snake>),
 }
 
 /// What a stroke led to.
@@ -185,6 +204,8 @@ pub struct Turn {
     pub score: Option<Score>,
     /// What each part came to, to show beside it.
     labels: Vec<(P, String)>,
+    /// What moves along with the pen, large and a little smaller.
+    rider: [Sprite; 2],
 }
 
 fn pick(level: Level, v: [f32; 3]) -> f32 {
@@ -251,7 +272,7 @@ fn near(p: P, l: &[P]) -> f32 {
     }).fold(f32::MAX, f32::min)
 }
 
-fn encloses(l: &[P], p: P) -> bool {
+pub(crate) fn encloses(l: &[P], p: P) -> bool {
     (0..l.len()).filter(|i| {
         let (a, b) = (l[*i], l[(i + 1) % l.len()]);
         (a.1 <= p.1) != (b.1 <= p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
@@ -532,7 +553,7 @@ fn rings(stroke: &[P]) -> (f32, Option<P>) {
 
 /// How a drive went: how far along the road it got, when it reached the
 /// end, and where it left the road.
-fn drive(road: &[P], half: f32, strokes: &[Vec<Sample>]) -> (usize, Option<u64>, Vec<P>) {
+fn drive(road: &[P], half: f32, ahead: usize, strokes: &[Vec<Sample>]) -> (usize, Option<u64>, Vec<P>) {
     let (mut at, mut off, mut crashes) = (0usize, false, Vec::new());
     for s in strokes {
         for w in s.windows(2).flat_map(|w| {
@@ -544,7 +565,7 @@ fn drive(road: &[P], half: f32, strokes: &[Vec<Sample>]) -> (usize, Option<u64>,
         }) {
             let (p, ms) = w;
             // Only a little way ahead, so that there are no short cuts.
-            let (i, d) = (at.saturating_sub(12)..(at + 25).min(road.len())).map(|i| (i, dist(road[i], p))).fold((at, f32::MAX), |a, b| if b.1 < a.1 { b } else { a });
+            let (i, d) = (at.saturating_sub(12)..(at + ahead).min(road.len())).map(|i| (i, dist(road[i], p))).fold((at, f32::MAX), |a, b| if b.1 < a.1 { b } else { a });
             if d > half {
                 if !off {
                     crashes.push(p);
@@ -668,8 +689,34 @@ impl Turn {
                 break Puzzle::Lasso { sheep, wolves, loop_: (0..=120).map(|i| i as f32 / 120.0 * TAU).map(|t| (MID.0 + t.cos() * r(t), MID.1 + t.sin() * r(t))).collect() };
             },
             Mini::Blind => Puzzle::Blind(DARES[rng.below(DARES.len())]),
+            Mini::Munch => {
+                let treat = TREATS[rng.below(TREATS.len())];
+                Puzzle::Munch { treat, crumbs: critters::crumbs(treat, MID), r: pick(level, [76.0, 64.0, 52.0]) }
+            }
+            Mini::Maze => Puzzle::Maze(Maze::new([6, 8, 10][level as usize], rng)),
+            Mini::Puddles => {
+                let mut p = Vec::new();
+                for row in 0..3 {
+                    let mut xs = [190.0, 460.0, 730.0, 960.0, 1190.0];
+                    if row % 2 == 1 {
+                        xs.reverse();
+                    }
+                    p.extend(xs.map(|x| (x, 420.0 + 430.0 * row as f32 + rng.between(-60.0, 60.0))));
+                }
+                let (road, half) = (smooth(&p), pick(level, [82.0, 70.0, 58.0]));
+                let at = critters::puddles(&road, half, [5, 7, 9][level as usize], rng);
+                let ground = Ground::new(|s| {
+                    draw_road(s, &road, half);
+                    flags(s, road[road.len() - 1], half);
+                    disc(s, road[0], 14, BLACK);
+                    at.iter().for_each(|p| draw_puddle(s, p));
+                });
+                Puzzle::Puddles { road, half, at, ground }
+            }
+            Mini::Squash => Puzzle::Squash((0..3).map(|i| Snake::new(430.0 + 420.0 * i as f32, 1 + i.min(1) + level as usize, rng)).collect()),
         };
-        let mut t = Turn { mini, level, puzzle, strokes: Vec::new(), part: Vec::new(), hint: String::new(), looking: mini.secret(), began: None, score: None, labels: Vec::new() };
+        let mut t = Turn { mini, level, puzzle, strokes: Vec::new(), part: Vec::new(), hint: String::new(), looking: mini.secret(), began: None, score: None, labels: Vec::new(), rider: Default::default() };
+        t.ride(if mini == Mini::Maze { HAMSTER } else { MUNCHER });
         t.hint = match &t.puzzle {
             Puzzle::Flash(_) => "Look carefully...".into(),
             Puzzle::Mines { .. } => "Where are the mines? Remember!".into(),
@@ -700,6 +747,10 @@ impl Turn {
             Mini::Twins => "Draw each twin's body: just as long as the first!",
             Mini::Lasso => "One loop around all the sheep. No wolves!",
             Mini::Blind => "Keep them shut!",
+            Mini::Munch => "Munch munch munch! Lift the pen when it's gone.",
+            Mini::Maze => "To the sunflower! Mind the walls.",
+            Mini::Puddles => "Lift the pen to jump over the puddles!",
+            Mini::Squash => "Hard where it's fat, softly where it's thin!",
         }
     }
 
@@ -741,7 +792,7 @@ impl Turn {
 
     /// Whether the player says when it is finished.
     pub fn has_done(&self) -> bool {
-        self.drawing() && matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Race | Mini::Stars)
+        self.drawing() && matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles)
     }
 
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> Step {
@@ -751,7 +802,7 @@ impl Turn {
         let pts: Vec<P> = stroke.iter().map(|s| s.at).collect();
         let long = length(&pts);
         let (a, b) = (pts[0], pts[pts.len() - 1]);
-        let several = matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Blind | Mini::Race | Mini::Stars);
+        let several = matches!(self.mini, Mini::Mirror | Mini::Flash | Mini::Blind | Mini::Race | Mini::Stars | Mini::Munch | Mini::Maze | Mini::Puddles);
         if long < 25.0 && !several {
             return Step::Again; // a touch, not a stroke
         }
@@ -818,6 +869,28 @@ impl Turn {
                 }
                 (0, 1)
             }
+            Puzzle::Squash(snakes) => {
+                if (a.0 - b.0).abs() < 650.0 {
+                    self.hint = "The whole snake, in one go!".into();
+                    return Step::Again;
+                }
+                (nearest(&|i| (snakes[i].mid[60].1 - mid.1).abs(), 3), 3)
+            }
+            Puzzle::Maze(m) => {
+                if dist(a, self.rest()) > 0.9 * m.cell {
+                    self.hint = "Start from the hamster!".into();
+                    return Step::Again;
+                }
+                (0, usize::MAX)
+            }
+            Puzzle::Puddles { .. } => {
+                let far = dist(a, self.rest());
+                if far > if self.strokes.is_empty() { 130.0 } else { 330.0 } {
+                    self.hint = if self.strokes.is_empty() { "Start at the start!" } else { "Too far! Jump just over the puddle." }.into();
+                    return Step::Again;
+                }
+                (0, usize::MAX)
+            }
             _ => (0, usize::MAX),
         };
         if parts != usize::MAX && self.part.contains(&part) {
@@ -828,8 +901,11 @@ impl Turn {
         self.strokes.push(stroke);
         self.part.push(part);
         let over = match &self.puzzle {
-            Puzzle::Race { road, half } => drive(road, *half, &self.strokes).1.is_some(),
+            Puzzle::Race { road, half } => drive(road, *half, 25, &self.strokes).1.is_some(),
             Puzzle::Stars(s) => chase(s, self.star_r(), &self.strokes).1.is_some(),
+            Puzzle::Munch { crumbs, r, .. } => critters::eaten(crumbs, *r, &self.strokes).1.is_some(),
+            Puzzle::Maze(m) => m.ride(&self.strokes).0.is_some(),
+            Puzzle::Puddles { road, half, .. } => drive(road, *half, JUMP, &self.strokes).1.is_some(),
             _ => self.part.len() == parts,
         };
         if over {
@@ -906,7 +982,7 @@ impl Turn {
                 (sum, if best.0 > 0.0 { format!("Your {} was the best of them.", best.1) } else { "Each one in a single go!".into() })
             }
             Puzzle::Race { road, half } => {
-                let (at, end, crashes) = drive(road, *half, &self.strokes);
+                let (at, end, crashes) = drive(road, *half, 25, &self.strokes);
                 labels.extend(crashes.iter().map(|p| (*p, String::new())));
                 match (end, self.strokes.first()) {
                     (Some(end), Some(first)) => {
@@ -1011,6 +1087,71 @@ impl Turn {
                     })
                 }
             },
+            Puzzle::Munch { crumbs, r, .. } => {
+                let (part, end) = critters::eaten(crumbs, *r, &self.strokes);
+                match (end, self.strokes.first()) {
+                    (Some(end), Some(first)) => {
+                        let ms = end - first[0].ms;
+                        let quick = scale(ms as f32 / 1000.0, pick(self.level, [6.0, 7.5, 9.5]), 32.0);
+                        (55.0 + 0.45 * quick, format!("All gone in {}! Burp.", seconds(ms)))
+                    }
+                    _ => (55.0 * part, if part > 0.9 { "Nearly! Just a few crumbs left.".into() } else { format!("You ate {:.0}%. Full already?", part * 100.0) }),
+                }
+            }
+            Puzzle::Maze(m) => {
+                let (end, bumps) = m.ride(&self.strokes);
+                labels.extend(bumps.iter().map(|p| (*p, String::new())));
+                match (end, self.strokes.first()) {
+                    (Some(end), Some(first)) => {
+                        let ms = end - first[0].ms;
+                        let quick = scale(ms as f32 / 1000.0, pick(self.level, [5.0, 8.0, 11.0]), pick(self.level, [50.0, 60.0, 70.0]));
+                        // However slow, the honest way beats going through two walls.
+                        ((60.0 + 0.4 * quick - 20.0 * bumps.len() as f32).max(10.0), match bumps.len() {
+                            0 => format!("{}, without a bump!", seconds(ms)),
+                            1 => format!("{} and one bump. Ouch!", seconds(ms)),
+                            n => format!("{} and {n} bumps. Ouch!", seconds(ms)),
+                        })
+                    }
+                    (_, None) => (0.0, "The hamster is still waiting.".into()),
+                    _ => (5.0, "No sunflower for the hamster today.".into()),
+                }
+            }
+            Puzzle::Puddles { road, half, at, .. } => {
+                let (got, end, off) = drive(road, *half, JUMP, &self.strokes);
+                let wet: Vec<P> = at.iter().filter(|p| ink.iter().flat_map(|l| l.windows(2)).any(|w| {
+                    let n = (dist(w[0], w[1]) / 10.0).ceil().max(1.0);
+                    (0..=n as usize).map(|i| i as f32 / n).any(|t| encloses(&p.edge, (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t)))
+                })).map(|p| p.mid).collect();
+                labels.extend(wet.iter().map(|p| (*p, "SPLAT!".to_string())));
+                labels.extend(off.iter().map(|p| (*p, String::new())));
+                match (end, self.strokes.first()) {
+                    (Some(end), Some(first)) => {
+                        let ms = end - first[0].ms;
+                        let total = ms as f32 / 1000.0 + 2.0 * (wet.len() + off.len()) as f32;
+                        let p = scale(total, pick(self.level, [6.0, 6.0, 6.0]), pick(self.level, [42.0, 36.0, 32.0])).max(10.0);
+                        let what = |n: usize, one: &str, more: &str| match n { 0 => String::new(), 1 => format!(", 1 {one}"), n => format!(", {n} {more}") };
+                        (p, if wet.len() + off.len() == 0 {
+                            format!("{}, and your socks are dry!", seconds(ms))
+                        } else {
+                            format!("{}{}{}", seconds(ms), what(wet.len(), "splat", "splats"), what(off.len(), "time off the path", "times off the path"))
+                        })
+                    }
+                    _ => (got as f32 / road.len() as f32 * 30.0, "You did not reach the finish.".into()),
+                }
+            }
+            Puzzle::Squash(snakes) => {
+                let (mut sum, mut heavy) = (0.0, 0.0);
+                for (i, snake) in snakes.iter().enumerate() {
+                    let Some((l, _)) = in_part(i) else { continue };
+                    let (missed, spilt) = snake.missed_and_spilt(l);
+                    let p = scale(100.0 * (1.0 - (1.0 - missed) / (1.0 + spilt)), 14.0, pick(self.level, [78.0, 70.0, 62.0]));
+                    sum += p / 3.0;
+                    heavy += spilt - missed;
+                    let why = if p >= 85.0 { "what a touch!" } else if spilt > missed { "softer where it's thin" } else { "harder where it's fat" };
+                    labels.push(((MID.0 - 60.0, snake.mid[0].1 + 200.0), format!("{p:.0}: {why}")));
+                }
+                (sum, if sum == 0.0 { "Hungry snakes!" } else if sum >= 85.0 { "Hard and soft, just right!" } else if heavy > 0.0 { "Hardly touch the page for the thin bits." } else { "Press down hard for the fat bits!" }.into())
+            }
             Puzzle::Blind(what) => (0.0, format!("It's {what}! Of course it is.")),
         };
         self.labels = labels;
@@ -1050,7 +1191,73 @@ impl Turn {
             }).collect()],
             Puzzle::Twins(t) => t.iter().map(|(a, b, c)| resample(&[*c, (c.0 + dist(*a, *b), c.1)], 40)).collect(),
             Puzzle::Lasso { loop_, .. } => vec![loop_.clone()],
+            Puzzle::Munch { r, .. } => {
+                let (half, rows) = (critters::TREAT / 2.0, (critters::TREAT / (1.6 * r)).ceil() as usize);
+                let mut l = Vec::new();
+                for i in 0..=rows {
+                    let y = MID.1 - half + critters::TREAT * i as f32 / rows as f32;
+                    let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                    l.extend([(MID.0 - side * (half - 40.0), y), (MID.0 + side * (half - 40.0), y)]);
+                }
+                let n = (length(&l) / 12.0) as usize;
+                vec![resample(&l, n)]
+            }
+            Puzzle::Maze(m) => vec![m.way.clone()],
+            Puzzle::Puddles { road, at, .. } => {
+                let mut from = 0;
+                let mut out: Vec<Vec<P>> = at.iter().map(|p| {
+                    let l = road[from..p.from].to_vec();
+                    from = p.to;
+                    l
+                }).collect();
+                out.push(road[from..].to_vec());
+                out
+            }
+            Puzzle::Squash(s) => s.iter().map(|s| s.mid.clone()).collect(),
             Puzzle::Blind(_) => lines(HALVES[4]).iter().chain(&half_mirrored(4)).map(|l| l.iter().map(|p| (MID.0 - 90.0 + p.0 * 8.0 + (p.1 * 0.11).sin() * 90.0, 420.0 + p.1 * 8.0 + (p.0 * 0.2).cos() * 60.0)).collect()).collect(),
+        }
+    }
+
+    /// How hard a perfect go presses here.
+    pub fn press(&self, at: P) -> i32 {
+        let Puzzle::Squash(snakes) = &self.puzzle else { return 2500 };
+        let (i, _, snake) = snakes.iter().map(|s| (s.nearest(at), s)).map(|(n, s)| (n.0, n.1, s)).fold((0, f32::MAX, &snakes[0]), |a, b| if b.1 < a.1 { b } else { a });
+        critters::press(snake.wide[i])
+    }
+
+    /// Who is to move along with the pen, as a picture.
+    pub fn ride(&mut self, art: &str) {
+        let size = match &self.puzzle {
+            Puzzle::Munch { r, .. } => 1.36 * r,
+            Puzzle::Maze(m) => 0.66 * m.cell,
+            Puzzle::Puddles { half, .. } => 1.3 * half,
+            _ => return,
+        };
+        self.rider = [Sprite::new(art, size), Sprite::new(art, size * 0.8)];
+    }
+
+    /// Where the rider waits while the pen is up.
+    fn rest(&self) -> P {
+        match (self.strokes.last().and_then(|s| s.last()), &self.puzzle) {
+            (Some(p), _) => p.at,
+            (_, Puzzle::Maze(m)) => m.way[0],
+            (_, Puzzle::Puddles { road, .. }) => road[0],
+            _ => (MID.0 - 480.0, 290.0),
+        }
+    }
+
+    fn rider<S: Surface>(&self, s: &mut S, at: P) {
+        // It bobs as it eats.
+        let small = self.mini == Mini::Munch && ((at.0 / 50.0) as i32 + (at.1 / 50.0) as i32) % 2 == 1;
+        self.rider[small as usize].draw(s, at);
+    }
+
+    /// What lies under the rider, as far as it is in `part`.
+    fn ground<S: Surface>(&self, s: &mut S, part: Rect) {
+        match &self.puzzle {
+            Puzzle::Maze(m) => m.draw(s, part),
+            Puzzle::Puddles { ground, .. } => ground.draw(s, part),
+            _ => {}
         }
     }
 
@@ -1109,20 +1316,10 @@ impl Turn {
             },
             Puzzle::Race { road, half } => {
                 let (a, b) = (road[0], road[road.len() - 1]);
-                for (w, colour) in [(half + 7.0, BLACK), (*half, WHITE)] {
-                    for p in road {
-                        ball(s, *p, w, colour);
-                    }
-                }
+                draw_road(s, road, *half);
                 disc(s, a, 14, BLACK);
                 text.centred(s, a.0 as i32, (a.1 - half) as i32 - 25, "START", 46.0, BLACK);
-                // The finish: two columns of squares across the road.
-                let (n, step) = (8, half / 4.0);
-                for i in 0..n * 2 {
-                    if (i % 2 + i / 2) % 2 == 0 {
-                        s.fill(Rect::new((b.0 - step + (i % 2) as f32 * step) as i32, (b.1 - half + (i / 2) as f32 * step) as i32, step as i32 + 1, step as i32 + 1), BLACK);
-                    }
-                }
+                flags(s, b, *half);
             }
             Puzzle::Mines { at, safe } => {
                 ball(s, START, 34.0, BLACK);
@@ -1187,12 +1384,43 @@ impl Turn {
                     picture(s, WOLF, *p, 124.0);
                 }
             }
+            Puzzle::Munch { treat, r, .. } => {
+                picture(s, treat, MID, critters::TREAT);
+                for l in points_of(&self.strokes) {
+                    thick(s, &l, 2.0 * r, WHITE);
+                    if over {
+                        path(s, &l, 3, grey, false);
+                    }
+                }
+            }
+            Puzzle::Maze(_) | Puzzle::Puddles { .. } => self.ground(s, Rect::SCREEN),
+            Puzzle::Squash(snakes) => for snake in snakes {
+                snake.draw(s);
+                snake.head(s);
+            },
             Puzzle::Blind(_) => if !over {
                 text.centred(s, MID.0 as i32, 330, &self.hint, text.fit(&self.hint, 100.0, 1224), BLACK);
             },
         }
-        for w in self.strokes.iter().flat_map(|l| l.windows(2)) {
-            line(s, w[0].at, w[1].at, 5, BLACK, 0);
+        for l in &self.strokes {
+            match &self.puzzle {
+                Puzzle::Munch { .. } => {}
+                Puzzle::Squash(_) => l.windows(2).for_each(|w| {
+                    squash(s, &w[0], &w[1]);
+                }),
+                _ => l.windows(2).for_each(|w| line(s, w[0].at, w[1].at, 5, BLACK, 0)),
+            }
+        }
+        if matches!(self.mini, Mini::Munch | Mini::Maze | Mini::Puddles) {
+            self.rider(s, self.rest());
+        }
+        if let Puzzle::Squash(snakes) = &self.puzzle {
+            for (i, snake) in snakes.iter().enumerate().filter(|(i, _)| self.part.contains(i)) {
+                snake.head(s);
+                if over {
+                    snake.outline(s, grey16(if self.part.contains(&i) { 11 } else { 0 }));
+                }
+            }
         }
         if let Puzzle::Twins(t) = &self.puzzle {
             for (l, part) in self.strokes.iter().zip(&self.part) {
@@ -1223,7 +1451,12 @@ impl Turn {
                     fill(s, &[spikes(*p, 104.0, 11, 0.6)], WHITE);
                     text.centred(s, p.0 as i32, p.1 as i32 + 16, label, 48.0, BLACK);
                 }
-                Mini::Race | Mini::Snail => {
+                Mini::Puddles if !label.is_empty() => {
+                    fill(s, &[spikes(*p, 104.0, 11, 0.62)], BLACK);
+                    fill(s, &[spikes(*p, 90.0, 11, 0.62)], WHITE);
+                    text.centred(s, p.0 as i32, p.1 as i32 + 13, label, 40.0, BLACK);
+                }
+                Mini::Race | Mini::Snail | Mini::Maze | Mini::Puddles => {
                     fill(s, &[spikes(*p, 46.0, 8, 0.5)], BLACK);
                     fill(s, &[spikes(*p, 30.0, 8, 0.5)], WHITE);
                 }
@@ -1250,17 +1483,55 @@ impl Turn {
         }
     }
 
-    /// Ink as it comes out of the pen: a worm's body is as thick as a worm.
-    /// Returns what to refresh.
-    pub fn ink<S: Surface>(&self, s: &mut S, a: P, b: P) -> Rect {
-        let Puzzle::Twins(t) = &self.puzzle else { return crate::game::ink(s, a, b) };
-        thick(s, &[a, b], WORM, BLACK);
-        // The body goes behind the face.
-        for (_, _, c) in t.iter().filter(|t| dist(t.2, a).min(dist(t.2, b)) < 34.0 + WORM) {
-            head(s, *c);
+    /// Ink as it comes out of the pen: what the stroke has gained since its
+    /// point `from` was shown (0 for a new one). Returns what to refresh.
+    pub fn ink<S: Surface>(&self, s: &mut S, stroke: &[Sample], from: usize) -> Option<Rect> {
+        let at = stroke.last()?.at;
+        let new = &stroke[from.min(stroke.len() - 1)..];
+        let around = |p: P, r: f32| Rect::new((p.0 - r) as i32 - 1, (p.1 - r) as i32 - 1, 2 * r as i32 + 3, 2 * r as i32 + 3);
+        let all = |r: f32| new.iter().map(|p| around(p.at, r)).reduce(Rect::with);
+        let before = if from == 0 { self.rest() } else { new[0].at };
+        match &self.puzzle {
+            Puzzle::Twins(t) => {
+                thick(s, &new.iter().map(|p| p.at).collect::<Vec<_>>(), WORM, BLACK);
+                // The body goes behind the face.
+                for (_, _, c) in t.iter().filter(|t| new.iter().any(|p| dist(t.2, p.at) < 34.0 + WORM)) {
+                    head(s, *c);
+                }
+                all(WORM / 2.0 + 2.0)
+            }
+            Puzzle::Squash(_) => {
+                new.windows(2).for_each(|w| squash(s, &w[0], &w[1]));
+                all(new.iter().map(|p| brush(p.pressure)).fold(0.0, f32::max) / 2.0 + 2.0)
+            }
+            Puzzle::Munch { r, .. } => {
+                // Where it was has been eaten already.
+                ball(s, before, *r, WHITE);
+                ball(s, new[0].at, *r, WHITE);
+                thick(s, &new.iter().map(|p| p.at).collect::<Vec<_>>(), 2.0 * r, WHITE);
+                self.rider(s, at);
+                Some(all(r + 2.0)?.with(around(before, r + 2.0)))
+            }
+            Puzzle::Maze(_) | Puzzle::Puddles { .. } => {
+                let r = match &self.puzzle { Puzzle::Maze(m) => 0.33 * m.cell, Puzzle::Puddles { half, .. } => 0.65 * half, _ => 0.0 } + 7.0;
+                // A new stroke may have been shown with just its first point.
+                let holes = [before, new[0].at].map(|p| around(p, r));
+                for (i, hole) in holes.into_iter().enumerate().filter(|(i, _)| *i == 0 || from == 0) {
+                    let mut c = Clip(s, hole);
+                    c.fill(hole, WHITE);
+                    self.ground(&mut c, hole);
+                    let was = if i == 0 { before } else { new[0].at };
+                    let near = |w: &[Sample]| dist(w[0].at, was).min(dist(w[1].at, was)) < 2.0 * r + 60.0;
+                    for l in self.strokes.iter().map(|l| &l[..]).chain([&stroke[..=from.min(stroke.len() - 1)]]) {
+                        l.windows(2).filter(|w| near(w)).for_each(|w| line(&mut c, w[0].at, w[1].at, 5, BLACK, 0));
+                    }
+                }
+                new.windows(2).for_each(|w| line(s, w[0].at, w[1].at, 5, BLACK, 0));
+                self.rider(s, at);
+                Some(all(6.0)?.with(holes[0]).with(holes[1]).with(around(at, r)))
+            }
+            _ => new.windows(2).map(|w| crate::game::ink(s, w[0].at, w[1].at)).reduce(Rect::with),
         }
-        let r = WORM as i32 / 2 + 2;
-        Rect::new(a.0.min(b.0) as i32 - r, a.1.min(b.1) as i32 - r, (a.0 - b.0).abs() as i32 + 2 * r + 1, (a.1 - b.1).abs() as i32 + 2 * r + 1)
     }
 
     /// What each part came to.
@@ -1276,7 +1547,10 @@ impl Turn {
     pub fn log(&self) -> String {
         let t0 = self.strokes.first().map_or(0, |s| s[0].ms);
         let strokes: Vec<String> = self.strokes.iter().map(|s| {
-            let pts: Vec<String> = s.iter().map(|p| format!("[{:.1},{:.1},{}]", p.at.0, p.at.1, p.ms - t0)).collect();
+            let pts: Vec<String> = s.iter().map(|p| {
+                let hard = if self.mini == Mini::Squash { format!(",{}", p.pressure) } else { String::new() };
+                format!("[{:.1},{:.1},{}{hard}]", p.at.0, p.at.1, p.ms - t0)
+            }).collect();
             format!("[{}]", pts.join(","))
         }).collect();
         let score = self.score.as_ref();
@@ -1286,6 +1560,29 @@ impl Turn {
         )
     }
 }
+
+/// Ink as wide as the pen is pressed.
+fn squash<S: Surface>(s: &mut S, a: &Sample, b: &Sample) {
+    let n = (dist(a.at, b.at) / 4.0).ceil().max(1.0);
+    for i in 0..=n as usize {
+        let t = i as f32 / n;
+        let (r0, r1) = (brush(a.pressure) / 2.0, brush(b.pressure) / 2.0);
+        ball(s, (a.at.0 + (b.at.0 - a.at.0) * t, a.at.1 + (b.at.1 - a.at.1) * t), r0 + (r1 - r0) * t, BLACK);
+    }
+}
+
+/// The finish: two columns of squares across the road.
+fn flags<S: Surface>(s: &mut S, b: P, half: f32) {
+    let (n, step) = (8, half / 4.0);
+    for i in 0..n * 2 {
+        if (i % 2 + i / 2) % 2 == 0 {
+            s.fill(Rect::new((b.0 - step + (i % 2) as f32 * step) as i32, (b.1 - half + (i / 2) as f32 * step) as i32, step as i32 + 1, step as i32 + 1), BLACK);
+        }
+    }
+}
+
+/// How many points of the road a jump may go ahead.
+const JUMP: usize = 50;
 
 fn half_at(i: usize, side: f32) -> Vec<Vec<P>> {
     lines(HALVES[i]).into_iter().map(|l| l.into_iter().map(|p| (MID.0 + side * p.0 * 11.6, 290.0 + p.1 * 11.6)).collect()).collect()
@@ -1348,7 +1645,12 @@ pub fn demo(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
     let mut t = Turn::new(mini, level, hand, rng);
     let secret = t.looking;
     t.looking = false;
-    t.strokes = t.ideal().into_iter().map(|l| l.into_iter().map(|at| Sample { at, pressure: 1, ms: 0 }).collect()).collect();
+    t.strokes = t.ideal().into_iter().map(|l| l.into_iter().map(|at| Sample { at, pressure: t.press(at), ms: 0 }).collect()).collect();
+    if mini == Mini::Munch {
+        // Half way, or there would be nothing to see.
+        let n = t.strokes[0].len() * 9 / 20;
+        t.strokes[0].truncate(n);
+    }
     t.part = (0..t.strokes.len()).collect();
     if secret {
         // Shown together with what is to be remembered.
@@ -1373,7 +1675,7 @@ mod tests {
             let fine = if l.len() > 1 { resample(&l, (length(&l) / 6.0) as usize + 2) } else { l };
             let stroke = fine.iter().map(|p| {
                 now += 6.0 / speed * 1000.0;
-                Sample { at: *p, pressure: 1, ms: now as u64 }
+                Sample { at: *p, pressure: t.press(*p), ms: now as u64 }
             }).collect();
             assert_ne!(t.stroke(stroke), Step::Again, "{:?}: {}", t.mini, t.hint);
         }
@@ -1405,7 +1707,7 @@ mod tests {
                 }).collect();
                 let bad = play(&mut t, shaky, 350.0);
                 // A careful walk past the mines may take its time.
-                assert!((bad.points < good.points || mini == Mini::Mines) && bad.points >= 3, "{mini:?} {level:?} {seed}: {good:?} {bad:?}");
+                assert!((bad.points < good.points || matches!(mini, Mini::Mines | Mini::Maze)) && bad.points >= 3, "{mini:?} {level:?} {seed}: {good:?} {bad:?}");
             }
         }
     }
@@ -1434,16 +1736,17 @@ mod tests {
         let (mut live, mut s) = (MemSurface::new(), MemSurface::new());
         t.draw(&mut live, &Text::default());
         for l in t.ideal() {
-            for w in l.windows(2) {
+            let l: Vec<Sample> = l.into_iter().map(|at| Sample { at, pressure: 1, ms: 0 }).collect();
+            for i in 1..l.len() {
                 let before = live.pixels.clone();
-                let r = t.ink(&mut live, w[0], w[1]);
+                let r = t.ink(&mut live, &l[..=i], i - 1).unwrap();
                 // All that changed is refreshed.
                 for (i, _) in before.iter().zip(&live.pixels).enumerate().filter(|(_, (a, b))| a != b) {
                     let (x, y) = ((i % SCREEN_W as usize) as i32, (i / SCREEN_W as usize) as i32);
                     assert!((r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y), "{x} {y} {r:?}");
                 }
             }
-            t.stroke(l.into_iter().map(|at| Sample { at, pressure: 1, ms: 0 }).collect());
+            t.stroke(l);
         }
         t.draw(&mut s, &Text::default());
         // Nothing jumps when the turn is drawn again.
@@ -1456,6 +1759,85 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn what_moves_with_the_pen_leaves_the_page_as_it_was() {
+        use crate::fb::MemSurface;
+        for mini in [Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash] {
+            for seed in [5, 6] {
+                let mut t = Turn::new(mini, Level::ALL[seed as usize % 3], Hand::Right, &mut Rng::new(seed * 7919));
+                t.shown(0);
+                let mut live = MemSurface::new();
+                t.draw(&mut live, &Text::default());
+                let ideal = t.ideal();
+                let last = ideal.len() - 1;
+                for (k, l) in ideal.into_iter().enumerate() {
+                    // As the pen gives them: some points at a time. Not to the very end.
+                    let mut l: Vec<Sample> = resample(&l, (length(&l) / 14.0) as usize + 2).into_iter().map(|at| Sample { at, pressure: t.press(at), ms: 0 }).collect();
+                    if k == last && mini != Mini::Squash {
+                        l.truncate(l.len() * 2 / 3);
+                    }
+                    let mut shown = 0;
+                    for to in (1..=l.len()).step_by(3).chain([l.len()]) {
+                        let before = live.pixels.clone();
+                        let r = t.ink(&mut live, &l[..to], shown);
+                        shown = to - 1;
+                        for (i, _) in before.iter().zip(&live.pixels).enumerate().filter(|(_, (a, b))| a != b) {
+                            assert!(r.unwrap().has((i % SCREEN_W as usize) as i32, (i / SCREEN_W as usize) as i32), "{mini:?}: not refreshed");
+                        }
+                    }
+                    if k == last && mini == Mini::Squash {
+                        break;
+                    }
+                    assert_eq!(t.stroke(l), Step::More, "{mini:?}");
+                    let mut s = MemSurface::new();
+                    t.draw(&mut s, &Text::default());
+                    let off = s.pixels.iter().zip(&live.pixels).filter(|(a, b)| a != b).count();
+                    // A snake's face comes forward again when it is done.
+                    assert!(off <= if mini == Mini::Squash { 6000 } else { 0 }, "{mini:?} {k}: {off} differ");
+                }
+            }
+        }
+    }
+    #[test]
+    fn walls_and_mud_cost_points_and_a_heavy_hand_too() {
+        for seed in 1..12 {
+            let new = |m| Turn::new(m, Level::ALL[seed % 3], Hand::Right, &mut Rng::new(seed as u64 * 104_729));
+            let mut t = new(Mini::Maze);
+            let way = t.ideal().remove(0);
+            let s = play(&mut t, vec![vec![way[0], way[way.len() - 1]]], 900.0);
+            assert!(s.note.contains("bump") && !s.note.contains("without") && s.points <= 60, "{s:?}");
+            // Walking through the puddles instead of jumping.
+            let mut t = new(Mini::Puddles);
+            let Puzzle::Puddles { road, at, .. } = &t.puzzle else { panic!() };
+            let (road, n) = (road.clone(), at.len());
+            let wet = play(&mut t, vec![road], 900.0);
+            assert!(wet.note.contains("splats") && t.labels.len() >= n * 2 / 3, "{wet:?}");
+            let mut t = new(Mini::Puddles);
+            let way = t.ideal();
+            let dry = play(&mut t, way, 900.0);
+            assert!(dry.note.contains("dry") && dry.points > wet.points + 20, "{dry:?} {wet:?}");
+            // The same pressure all along.
+            for (hard, most) in [(4095, 45), (1000, 75)] {
+                let mut t = new(Mini::Squash);
+                t.shown(0);
+                for l in t.ideal() {
+                    t.stroke(l.into_iter().map(|at| Sample { at, pressure: hard, ms: 0 }).collect());
+                }
+                let p = t.score.clone().unwrap();
+                assert!(p.points < most, "{hard} {p:?}");
+            }
+        }
+    }
+    #[test]
+    fn no_jumping_to_the_finish() {
+        let mut t = Turn::new(Mini::Puddles, Level::Big, Hand::Right, &mut Rng::new(5));
+        t.shown(0);
+        let way = t.ideal();
+        let s = |l: &[P]| l.iter().map(|at| Sample { at: *at, pressure: 1, ms: 0 }).collect::<Vec<_>>();
+        assert_eq!(t.stroke(s(&way[0])), Step::More);
+        assert_eq!(t.stroke(s(&way[3])), Step::Again);
+        assert_eq!(t.stroke(s(&way[1])), Step::More);
     }
     #[test]
     fn half_a_square_gets_another_go() {

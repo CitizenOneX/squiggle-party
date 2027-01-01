@@ -183,7 +183,7 @@ pub(crate) fn dist(a: P, b: P) -> f32 {
 
 /// `n` points evenly spaced along the path, so that slow parts, which have
 /// more samples, do not count for more.
-pub(crate) fn resample(pts: &[P], n: usize) -> Vec<P> {
+pub fn resample(pts: &[P], n: usize) -> Vec<P> {
     let total: f32 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
     let (mut out, mut seg, mut before) = (Vec::with_capacity(n), 0, 0.0);
     for i in 0..n {
