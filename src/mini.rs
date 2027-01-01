@@ -640,6 +640,27 @@ fn chase(stars: &[P], r: f32, strokes: &[Vec<Sample>]) -> (usize, Option<u64>) {
     (next, None)
 }
 
+/// The most stars that were reached one after the other in order, if some
+/// may be missing in between.
+fn joined(stars: &[P], r: f32, strokes: &[Vec<Sample>]) -> usize {
+    // The longest row of stars so far that ends with each one.
+    let mut best = vec![0usize; stars.len()];
+    for w in strokes.iter().flat_map(|s| s.windows(2)) {
+        for (i, p) in stars.iter().enumerate() {
+            if near(*p, &[w[0].at, w[1].at]) <= r {
+                best[i] = best[i].max(1 + best[..i].iter().max().copied().unwrap_or(0));
+            }
+        }
+    }
+    best.into_iter().max().unwrap_or(0)
+}
+
+/// Whether the page was scribbled over, rather than star joined to star.
+fn scribbled(stars: &[P], strokes: &[Vec<Sample>]) -> bool {
+    let ink: f32 = strokes.iter().flat_map(|s| s.windows(2)).map(|w| dist(w[0].at, w[1].at)).sum();
+    ink > 2.0 * length(stars)
+}
+
 impl Turn {
     pub fn new(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
         let puzzle = match mini {
@@ -975,7 +996,7 @@ impl Turn {
         self.part.push(part);
         let over = match &self.puzzle {
             Puzzle::Race { road, half } => drive(road, *half, 25, &self.strokes).1.is_some(),
-            Puzzle::Stars(s) => chase(s, self.star_r(), &self.strokes).1.is_some(),
+            Puzzle::Stars(s) => chase(s, self.star_reach(), &self.strokes).1.is_some(),
             Puzzle::Munch { crumbs, r, .. } => critters::eaten(crumbs, *r, &self.strokes).1.is_some(),
             Puzzle::Maze(m) => m.ride(&self.strokes).0.is_some(),
             Puzzle::Puddles { road, half, .. } => drive(road, *half, JUMP, &self.strokes).1.is_some(),
@@ -987,6 +1008,13 @@ impl Turn {
             }
             _ => self.part.len() == parts,
         };
+        if let Puzzle::Stars(s) = &self.puzzle {
+            let (n, _) = chase(s, self.star_reach(), &self.strokes);
+            if n < s.len() {
+                let missed = joined(s, self.star_reach(), &self.strokes) > n;
+                self.hint = if missed { format!("Oops, you missed number {}! Carry on from there.", n + 1) } else { format!("Keep going! Number {} is next.", n + 1) };
+            }
+        }
         if over {
             self.finish();
             Step::Over
@@ -1199,6 +1227,12 @@ impl Turn {
         pick(self.level, [62.0, 50.0, 40.0])
     }
 
+    /// How near to a star's middle counts: a little beyond its tips, as many
+    /// a good line only just went by.
+    fn star_reach(&self) -> f32 {
+        pick(self.level, [80.0, 66.0, 54.0])
+    }
+
     /// The picture as it should be.
     fn target(&self) -> Vec<Vec<P>> {
         match &self.puzzle {
@@ -1315,14 +1349,20 @@ impl Turn {
                 (sum, if best >= 49.0 { "One of those is as fair as it gets!" } else { "Would you take the smaller half?" }.into())
             }
             Puzzle::Stars(stars) => {
-                let (n, end) = chase(stars, self.star_r(), &self.strokes);
+                let (n, end) = chase(stars, self.star_reach(), &self.strokes);
+                let (all, messy) = (stars.len() as f32, scribbled(stars, &self.strokes));
                 match (end, self.began) {
                     (Some(end), began) => {
                         let ms = end.saturating_sub(began.unwrap_or(end));
-                        let each = ms as f32 / 1000.0 / stars.len() as f32;
-                        (scale(each, pick(self.level, [0.9, 0.75, 0.6]), pick(self.level, [5.0, 3.8, 3.0])).max(10.0), format!("All {} stars in {}!", stars.len(), seconds(ms)))
+                        let quick = scale(ms as f32 / 1000.0 / all, pick(self.level, [0.9, 0.75, 0.6]), pick(self.level, [5.0, 3.8, 3.0]));
+                        // To have them all is worth a good deal, however long it took.
+                        (if messy { (0.5 * quick).max(10.0) } else { 60.0 + 0.4 * quick }, format!("All {} stars in {}!", stars.len(), seconds(ms)))
                     }
-                    _ => (30.0 * n as f32 / stars.len() as f32, format!("You got {n} of {} in order.", stars.len())),
+                    _ if messy => (30.0 * n as f32 / all, format!("You got {n} of {} in order.", stars.len())),
+                    _ => {
+                        let n = joined(stars, self.star_reach(), &self.strokes);
+                        (60.0 * n as f32 / all, if n + 2 >= stars.len() { format!("{n} of {} stars. So close!", stars.len()) } else { format!("You caught {n} of {} stars!", stars.len()) })
+                    }
                 }
             }
             Puzzle::Snail => {
@@ -2447,6 +2487,41 @@ mod tests {
         assert_eq!(t.stroke(s(&cuts[0])), Step::More);
         assert_eq!(t.stroke(s(&cuts[2])), Step::Over);
     }
+    #[test]
+    fn a_missed_star_costs_only_itself() {
+        let turn = |skip: &[usize], beside: f32, each: u64| {
+            let mut t = Turn::new(Mini::Stars, Level::Big, Hand::Right, &mut Rng::new(7));
+            t.shown(0);
+            let l: Vec<P> = t.ideal()[0].iter().enumerate().filter(|(i, _)| !skip.contains(i)).map(|(_, p)| (p.0 + beside, p.1)).collect();
+            t.stroke(l.iter().enumerate().map(|(i, p)| Sample { at: *p, pressure: 1, ms: each * (i as u64 + 1) }).collect());
+            let hint = t.hint.clone();
+            if !t.over() {
+                t.finish();
+            }
+            (t.score.clone().unwrap().points as i32, hint)
+        };
+        let (quick, slow) = (turn(&[], 0.0, 1000).0, turn(&[], 0.0, 9000).0);
+        assert!(quick > 95 && slow == 60, "{quick} {slow}");
+        assert_eq!(turn(&[], 75.0, 1000).0, quick, "just beside is fine");
+        let (one, hint) = turn(&[8], 0.0, 1000);
+        assert!((50..60).contains(&one), "{one}");
+        assert!(hint.contains("Number 9"), "{hint}");
+        assert!(turn(&[5, 6, 7, 8], 0.0, 1000).0 < one);
+    }
+
+    #[test]
+    fn scribbling_over_the_stars_does_not_pay() {
+        let mut t = Turn::new(Mini::Stars, Level::Big, Hand::Right, &mut Rng::new(7));
+        t.shown(0);
+        // Up and down the page, again and again.
+        let l = (0..600).map(|i| Sample { at: (100.0 + (i % 60) as f32 * 20.0, if i % 2 == 0 { 250.0 } else { 1450.0 }), pressure: 1, ms: i * 100 }).collect();
+        t.stroke(l);
+        if !t.over() {
+            t.finish();
+        }
+        assert!(t.score.clone().unwrap().points <= 30, "{:?}", t.score);
+    }
+
     #[test]
     fn the_clock_runs_only_while_drawing() {
         let mut t = Turn::new(Mini::Flash, Level::Small, Hand::Right, &mut Rng::new(5));
