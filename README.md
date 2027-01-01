@@ -137,6 +137,7 @@ The whole game runs without a tablet, drawing to PNG files:
 |---|---|
 | `tools/check.sh` | run the tests |
 | `tools/check.sh <folder> party` | also draw every screen of the party |
+| `tools/look.sh game <new folder> Munch` | draw one mini-game: instructions, page, and three ways to play it |
 | `tools/check.sh <folder> [0-2 [1-2]]` | the same for the practice exercises |
 | `cargo run --example pictures -- docs/img` | make the pictures on this page |
 | `cargo run --example replay -- party.jsonl` | score kept turns again, after changing the scoring |

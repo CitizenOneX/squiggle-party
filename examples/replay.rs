@@ -17,7 +17,7 @@ fn main() {
         let Some(mini) = Mini::ALL.into_iter().find(|m| format!("{m:?}") == mini) else { continue };
         let Some(level) = Level::ALL.into_iter().find(|v| format!("{v:?}") == level) else { continue };
         let seed = field(l, "seed").and_then(|s| s.parse::<u64>().ok());
-        if arg(2).is_some_and(|m| m != format!("{mini:?}")) || (seed.is_none() && mini != Mini::Shapes) {
+        if arg(2).is_some_and(|m| !m.is_empty() && m != format!("{mini:?}")) || (seed.is_none() && mini != Mini::Shapes) {
             continue;
         }
         let hand = if field(l, "hand") == Some("left") { Hand::Left } else { Hand::Right };
