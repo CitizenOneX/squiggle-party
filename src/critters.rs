@@ -506,6 +506,13 @@ pub fn flowers(happy: bool) -> String {
     art + "o4 M31 68 L69 68 L65 97 L35 97 Z\no4 M26 58 L74 58 L74 69 L26 69 Z"
 }
 
+/// Nobody came: what is left of them.
+pub const TOO_LATE: &str = "s3.5 M44 60 L41 50 M51 60 L54 46 L61 51 M58 60 L60 54
+    k E 20 93 7 3.5
+    k E 81 94 7 3.5
+    o4 M31 68 L69 68 L65 97 L35 97 Z
+    o4 M26 58 L74 58 L74 69 L26 69 Z";
+
 pub fn draw_hose<S: Surface>(s: &mut S) {
     let coil: Vec<P> = (0..=150).map(|i| i as f32 / 150.0).map(|t| {
         let (sin, cos) = (t * 2.75 * TAU + 0.5 * TAU).sin_cos();

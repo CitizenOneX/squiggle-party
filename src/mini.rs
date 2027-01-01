@@ -87,8 +87,8 @@ impl Mini {
             Mini::Munch => &["Eat it all up, every last crumb,", "as fast as you can!"],
             Mini::Maze => &["Ride through the maze to the sunflower.", "Quick! But every wall you bump into", "costs points."],
             Mini::Puddles => &["Run to the finish! To jump over", "a puddle, lift the pen and land", "on the other side. Splat costs 2 seconds."],
-            Mini::Hose => &["Water the flowers before they go!", "Straight lines from the hose to the pot,", "but don't splash the sleeping cats!"],
             Mini::Kick => &["Five free kicks! Bend the ball", "around the wall, into the goal.", "A quick, smooth kick beats the keeper."],
+            Mini::Hose => &["Water the flowers before they go!", "Water only goes straight, so squeeze", "between the cats, not around them!"],
             Mini::Squash => &["Fill the snakes from tail to head.", "Press hard where they are fat,", "and very softly where they are thin."],
         }
     }
@@ -223,10 +223,10 @@ pub struct Turn {
     /// What moves along with the pen, large and a little smaller.
     rider: [Sprite; 2],
     /// The flowers: how well each was watered, how it is shown now, and the
-    /// pictures of a thirsty and a happy one.
+    /// pictures of a thirsty one, a happy one, and one that is past it.
     wet: Vec<Option<f32>>,
     shown: Vec<Look>,
-    flowers: [Sprite; 2],
+    flowers: [Sprite; 3],
     /// Which of each pot's cats got wet, and how a cat looks dry and wet.
     splashed: Vec<[bool; 2]>,
     cats: [Sprite; 2],
@@ -234,6 +234,8 @@ pub struct Turn {
     kick: usize,
     shots: Vec<Shot>,
     team: kick::Art,
+    /// In the demonstration: a line that will not do.
+    not_so: Vec<P>,
     /// Where there is ink to be wiped off.
     mess: Option<Rect>,
 }
@@ -243,6 +245,7 @@ enum Look {
     Gone,
     Thirsty,
     Happy,
+    Late,
 }
 
 fn pick(level: Level, v: [f32; 3]) -> f32 {
@@ -763,12 +766,12 @@ impl Turn {
             Mini::Kick => Puzzle::Kick((0..KICKS).map(|i| Scene::new(level, i, rng)).collect()),
             Mini::Squash => Puzzle::Squash((0..3).map(|i| Snake::new(430.0 + 420.0 * i as f32, 1 + i.min(1) + level as usize, rng)).collect()),
         };
-        let mut t = Turn { mini, level, puzzle, strokes: Vec::new(), part: Vec::new(), hint: String::new(), looking: mini.secret(), began: None, score: None, labels: Vec::new(), rider: Default::default(), wet: Vec::new(), shown: Vec::new(), flowers: Default::default(), splashed: Vec::new(), cats: Default::default(), kick: 0, shots: Vec::new(), team: Default::default(), mess: None };
+        let mut t = Turn { mini, level, puzzle, strokes: Vec::new(), part: Vec::new(), hint: String::new(), looking: mini.secret(), began: None, score: None, labels: Vec::new(), rider: Default::default(), wet: Vec::new(), shown: Vec::new(), flowers: Default::default(), splashed: Vec::new(), cats: Default::default(), kick: 0, shots: Vec::new(), team: Default::default(), not_so: Vec::new(), mess: None };
         if let Puzzle::Hose { pots, .. } = &t.puzzle {
             t.splashed = vec![[false; 2]; pots.len()];
             t.cats = critters::CATS.map(|c| Sprite::new(c, 124.0));
             (t.wet, t.shown) = (vec![None; pots.len()], vec![Look::Gone; pots.len()]);
-            t.flowers = [false, true].map(|happy| Sprite::new(&critters::flowers(happy), 204.0));
+            t.flowers = [&critters::flowers(false)[..], &critters::flowers(true), critters::TOO_LATE].map(|art| Sprite::new(art, 204.0));
         }
         t.ride(if mini == Mini::Maze { HAMSTER } else { MUNCHER });
         t.hint = match &t.puzzle {
@@ -805,7 +808,7 @@ impl Turn {
             Mini::Maze => "To the sunflower! Mind the walls.",
             Mini::Puddles => "Lift the pen to jump over the puddles!",
             Mini::Kick => "Bend it around the wall!",
-            Mini::Hose => "Straight to the flowers! Mind the cats!",
+            Mini::Hose => "Straight, and between the cats!",
             Mini::Squash => "Hard where it's fat, softly where it's thin!",
         }
     }
@@ -1008,12 +1011,19 @@ impl Turn {
             .map(|(i, p)| (i, dist(p.at, b))).filter(|p| p.1 < 150.0).min_by(|a, b| a.1.total_cmp(&b.1));
         let long = dist(a, b).max(1.0);
         let bow = pts.iter().map(|p| near(*p, &[a, b])).fold(0.0, f32::max) / long;
-        let most = pick(self.level, [0.10, 0.075, 0.055]);
+        let most = pick(self.level, [0.12, 0.10, 0.08]);
         let cat = up.iter().flat_map(|(i, p)| p.cats.iter().enumerate().map(|(k, c)| (*i, k, *c))).find(|c| near(c.2, &pts) < critters::CAT);
         self.hint = match pot {
             _ if dist(a, NOZZLE) > 150.0 => "Start at the hose!",
             _ if cat.is_some() => "MIAOW! Cats hate water!",
-            None => "No flowers there!",
+            None => match pots.iter().enumerate().filter(|(_, p)| p.from <= to).find(|(_, p)| dist(p.at, b) < 150.0) {
+                Some((i, _)) if self.wet[i].is_some() => "Those are happy already!",
+                Some(_) => "Too late for those!",
+                None => "No flowers there!",
+            },
+            // Once around is no wobble.
+            Some((i, _)) if bow > most && pots[i].cats.len() == 1 => "Not around the cat! Straight past it!",
+            Some((i, _)) if bow > most && !pots[i].cats.is_empty() => "Not around the cats! Straight between them!",
             Some(_) if bow > most || length(&pts) > 1.25 * long => "Too wobbly! The water wants it straight.",
             Some((i, _)) => {
                 self.wet[i] = Some(0.6 + 0.004 * scale(bow, 0.012, most));
@@ -1107,7 +1117,7 @@ impl Turn {
         let t = now.saturating_sub(began);
         let mut dirty = self.mess.filter(|_| !busy);
         for (i, p) in pots.iter().enumerate() {
-            let look = if self.wet[i].is_some() { Look::Happy } else if (p.from..p.from + stay).contains(&t) { Look::Thirsty } else { Look::Gone };
+            let look = if self.wet[i].is_some() { Look::Happy } else if t < p.from { Look::Gone } else if t < p.from + stay { Look::Thirsty } else { Look::Late };
             if look == self.shown[i] || busy && self.shown[i] != Look::Gone {
                 continue;
             }
@@ -1115,7 +1125,11 @@ impl Turn {
             if busy {
                 self.flower(s, i);
             }
-            dirty = Some(dirty.map_or(p.room(), |d| d.with(p.room())));
+            let mut room = p.room();
+            if self.guided() == Some(i) {
+                room = room.with(Rect::new(NOZZLE.0 as i32 - 8, NOZZLE.1 as i32 - 8, 16, 16));
+            }
+            dirty = Some(dirty.map_or(room, |d| d.with(room)));
         }
         let wiped = !busy && self.mess.take().is_some();
         let r = dirty?;
@@ -1135,7 +1149,11 @@ impl Turn {
         let Puzzle::Hose { pots, .. } = &self.puzzle else { return };
         match self.shown[i] {
             Look::Gone => {}
+            Look::Late => self.flowers[2].draw(s, pots[i].at),
             Look::Thirsty => {
+                if self.guided() == Some(i) && !self.over() {
+                    path(s, &self.ideal()[i], 9, BLACK, true);
+                }
                 self.flowers[0].draw(s, pots[i].at);
                 // At the end, when all pots are there, the cats have gone.
                 for (c, wet) in pots[i].cats.iter().zip(self.splashed[i]).filter(|_| !self.over()) {
@@ -1144,6 +1162,12 @@ impl Turn {
             }
             Look::Happy => self.flowers[1].draw(s, pots[i].at),
         }
+    }
+
+    /// The first pot behind two cats has its way marked, to show what to do.
+    fn guided(&self) -> Option<usize> {
+        let Puzzle::Hose { pots, .. } = &self.puzzle else { return None };
+        pots.iter().position(|p| p.cats.len() == 2)
     }
 
     fn garden<S: Surface>(&self, s: &mut S) {
@@ -1697,7 +1721,16 @@ impl Turn {
                 snake.draw(s);
                 snake.head(s);
             },
-            Puzzle::Hose { .. } => self.garden(s),
+            Puzzle::Hose { .. } => {
+                if !self.not_so.is_empty() {
+                    path(s, &self.not_so, 9, BLACK, true);
+                    let (x, y) = self.not_so[self.not_so.len() / 2];
+                    for k in [-1.0, 1.0] {
+                        thick(s, &[(x - 48.0, y - 48.0 * k), (x + 48.0, y + 48.0 * k)], 20.0, BLACK);
+                    }
+                }
+                self.garden(s);
+            }
             Puzzle::Kick(_) => {
                 self.ground(s, FIELD);
                 kick::tally(s, &self.team, &self.shots);
@@ -1981,10 +2014,18 @@ pub fn demo(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
     }
     if mini == Mini::Hose {
         // Some have had their water, and one is getting it.
-        t.strokes = vec![t.strokes.swap_remove(3)];
-        for (i, look) in [Look::Happy, Look::Happy, Look::Happy, Look::Thirsty, Look::Thirsty].into_iter().enumerate() {
-            t.shown[i] = look;
-        }
+        let i = t.guided().unwrap_or(0);
+        t.strokes = vec![t.strokes.swap_remove(i)];
+        let Puzzle::Hose { pots, .. } = &t.puzzle else { return t };
+        let (at, cat) = (pots[i].at, pots[i].cats[0]);
+        // The happy ones are out of the way of what is shown.
+        let far = |p: P| dist(p, cat) > 330.0 && dist(p, at) > 260.0 && near(p, &[NOZZLE, at]) > 220.0;
+        t.shown = pots.iter().enumerate().map(|(k, p)| if k == i { Look::Thirsty } else if far(p.at) { Look::Happy } else { Look::Gone }).collect();
+        // And how not to do it: around the cats.
+        let k = 2.6;
+        let foot = { let (d, e) = ((at.0 - NOZZLE.0, at.1 - NOZZLE.1), (cat.0 - NOZZLE.0, cat.1 - NOZZLE.1)); let u = (d.0 * e.0 + d.1 * e.1) / (d.0 * d.0 + d.1 * d.1); (NOZZLE.0 + d.0 * u, NOZZLE.1 + d.1 * u) };
+        let out = (foot.0 + (cat.0 - foot.0) * k, foot.1 + (cat.1 - foot.1) * k);
+        t.not_so = smooth(&[NOZZLE, out, at]);
     }
     t.part = (0..t.strokes.len()).collect();
     if secret {
@@ -2195,14 +2236,14 @@ mod tests {
                 tried = 1;
                 let wobbly: Vec<P> = ideal[1].iter().enumerate().map(|(i, p)| (p.0 + 90.0 * (i as f32 * 0.3).sin(), p.1 + 60.0 * (i as f32 * 0.2).sin())).collect();
                 go(&mut t, &mut live, &wobbly, now);
-                assert!((t.hint().contains("wobbly") || t.hint().contains("MIAOW")) && t.wet[1].is_none());
+                assert!((t.hint().contains("wobbly") || t.hint().contains("Not around") || t.hint().contains("MIAOW")) && t.wet[1].is_none());
             }
             if t.shown[2] == Look::Thirsty && tried == 1 {
                 tried = 2;
                 go(&mut t, &mut live, &ideal[2], now);
                 assert!(t.wet[2].is_some());
                 go(&mut t, &mut live, &ideal[7], now);
-                assert_eq!(t.hint(), "No flowers there!");
+                assert!(t.hint().starts_with("No flowers") || t.hint().starts_with("Those are"), "{}", t.hint());
             }
         }
         assert!(came >= 2 && tried == 2 && t.left(now) == Some(0));
@@ -2251,6 +2292,19 @@ mod tests {
                 let i = pots.iter().position(|p| !p.2.is_empty()).unwrap();
                 t.stroke(line(pots[i].2[0], pots[i].1 + 10));
                 assert!(t.hint().contains("MIAOW") && t.splashed[i][0]);
+                // Around both of them is no good either.
+                for (at, from, cats) in pots.iter().filter(|p| p.2.len() == 2) {
+                    let mid = ((cats[0].0 + cats[1].0) / 2.0, (cats[0].1 + cats[1].1) / 2.0);
+                    let out = (mid.0 + (cats[0].0 - mid.0) * 1.75, mid.1 + (cats[0].1 - mid.1) * 1.75);
+                    let l = smooth(&[NOZZLE, out, *at]).into_iter().map(|at| Sample { at, pressure: 1, ms: from + 10 }).collect();
+                    let before = t.wet.iter().flatten().count();
+                    t.stroke(l);
+                    assert_eq!(t.wet.iter().flatten().count(), before, "{}", t.hint());
+                }
+                for s in t.splashed.iter_mut().flatten() {
+                    *s = false;
+                }
+                t.splashed[i][0] = true;
                 for (at, from, _) in &pots {
                     t.stroke(line(*at, from + 10));
                 }
