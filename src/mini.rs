@@ -1646,9 +1646,10 @@ pub fn demo(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
     let secret = t.looking;
     t.looking = false;
     t.strokes = t.ideal().into_iter().map(|l| l.into_iter().map(|at| Sample { at, pressure: t.press(at), ms: 0 }).collect()).collect();
-    if mini == Mini::Munch {
-        // Half way, or there would be nothing to see.
-        let n = t.strokes[0].len() * 9 / 20;
+    if matches!(mini, Mini::Munch | Mini::Maze) {
+        // Part of the way: the cake would be gone, and the hamster would
+        // sit on the sunflower it is looking for.
+        let n = t.strokes[0].len() * if mini == Mini::Munch { 9 } else { 12 } / 20;
         t.strokes[0].truncate(n);
     }
     t.part = (0..t.strokes.len()).collect();
