@@ -6,7 +6,7 @@ use linedraw::app::{Act, App};
 use linedraw::chord::Hold;
 use linedraw::device::*;
 use linedraw::fb::*;
-use linedraw::game::{ink, Game};
+use linedraw::game::Game;
 use linedraw::party::read_scores;
 use linedraw::players::{history, players, read_profiles};
 use linedraw::score::Sample;
@@ -269,7 +269,7 @@ fn run() -> io::Result<&'static str> {
                     a.draw(&mut fb, now());
                     // A line begun meanwhile.
                     for w in stroke.iter().flat_map(|s| s.windows(2)) {
-                        ink(&mut fb, w[0].at, w[1].at);
+                        a.ink(&mut fb, w[0].at, w[1].at);
                     }
                     next = Some((fb.update(Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)?, Then::Shown));
                 } else {
@@ -314,7 +314,7 @@ fn run() -> io::Result<&'static str> {
                         } else if let Some(s) = stroke.as_mut().filter(|_| !lifted) {
                             let last = s[s.len() - 1].at;
                             s.push(Sample { at, pressure, ms: now() });
-                            let r = ink(&mut fb, last, at);
+                            let r = a.ink(&mut fb, last, at);
                             dirty = Some(dirty.map_or(r, |d| {
                                 let (x, y) = (d.x.min(r.x), d.y.min(r.y));
                                 Rect::new(x, y, (d.x + d.w).max(r.x + r.w) - x, (d.y + d.h).max(r.y + r.h) - y)

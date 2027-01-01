@@ -1231,11 +1231,36 @@ impl Turn {
                     // On white, so that it can be read over a drawing.
                     let px = text.fit(label, if self.mini == Mini::Shapes { 54.0 } else { 64.0 }, 570);
                     let w = text.width(label, px);
-                    s.fill(Rect::new(p.0 as i32 - w / 2 - 12, p.1 as i32 - 54, w + 24, 72), WHITE);
+                    let on = |p: P| Rect::new(p.0 as i32 - w / 2 - 12, p.1 as i32 - 54, w + 24, 72);
+                    // Where it hides the least of what was drawn.
+                    let elsewhere: &[P] = match self.mini {
+                        Mini::Twins => &[(0.0, 0.0), (0.0, -200.0), (150.0, 0.0), (150.0, -200.0)],
+                        Mini::Shapes => &[(0.0, 0.0), (0.0, -470.0)],
+                        _ => &[(0.0, 0.0)],
+                    };
+                    let hidden = |r: Rect| self.strokes.iter().flatten().filter(|q| {
+                        let (x, y) = (q.at.0 as i32 - r.x, q.at.1 as i32 - r.y);
+                        (-12..r.w + 12).contains(&x) && (-12..r.h + 12).contains(&y)
+                    }).count();
+                    let p = elsewhere.iter().map(|d| (p.0 + d.0, p.1 + d.1)).min_by_key(|p| hidden(on(*p))).unwrap_or(*p);
+                    s.fill(on(p), WHITE);
                     text.centred(s, p.0 as i32, p.1 as i32, label, px, BLACK);
                 }
             }
         }
+    }
+
+    /// Ink as it comes out of the pen: a worm's body is as thick as a worm.
+    /// Returns what to refresh.
+    pub fn ink<S: Surface>(&self, s: &mut S, a: P, b: P) -> Rect {
+        let Puzzle::Twins(t) = &self.puzzle else { return crate::game::ink(s, a, b) };
+        thick(s, &[a, b], WORM, BLACK);
+        // The body goes behind the face.
+        for (_, _, c) in t.iter().filter(|t| dist(t.2, a).min(dist(t.2, b)) < 34.0 + WORM) {
+            head(s, *c);
+        }
+        let r = WORM as i32 / 2 + 2;
+        Rect::new(a.0.min(b.0) as i32 - r, a.1.min(b.1) as i32 - r, (a.0 - b.0).abs() as i32 + 2 * r + 1, (a.1 - b.1).abs() as i32 + 2 * r + 1)
     }
 
     /// What each part came to.
@@ -1399,6 +1424,37 @@ mod tests {
         // The wrong shape is not worth much.
         for (i, wrong) in [(1, "E 50 50 50 50"), (2, "E 50 50 50 50"), (0, "M50 0 L100 86 L0 86 Z"), (3, "M0 0 H100 V100 H0 Z")] {
             assert!(p(i, wrong).0 < 66.0, "{i} {:?}", p(i, wrong));
+        }
+    }
+    #[test]
+    fn a_worm_is_drawn_as_thick_as_it_stays() {
+        use crate::fb::MemSurface;
+        let mut t = Turn::new(Mini::Twins, Level::Big, Hand::Right, &mut Rng::new(5));
+        t.shown(0);
+        let (mut live, mut s) = (MemSurface::new(), MemSurface::new());
+        t.draw(&mut live, &Text::default());
+        for l in t.ideal() {
+            for w in l.windows(2) {
+                let before = live.pixels.clone();
+                let r = t.ink(&mut live, w[0], w[1]);
+                // All that changed is refreshed.
+                for (i, _) in before.iter().zip(&live.pixels).enumerate().filter(|(_, (a, b))| a != b) {
+                    let (x, y) = ((i % SCREEN_W as usize) as i32, (i / SCREEN_W as usize) as i32);
+                    assert!((r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y), "{x} {y} {r:?}");
+                }
+            }
+            t.stroke(l.into_iter().map(|at| Sample { at, pressure: 1, ms: 0 }).collect());
+        }
+        t.draw(&mut s, &Text::default());
+        // Nothing jumps when the turn is drawn again.
+        let Puzzle::Twins(w) = &t.puzzle else { panic!() };
+        for (_, _, c) in w {
+            for y in c.1 as i32 - 40..c.1 as i32 + 40 {
+                for x in c.0 as i32 - 40..c.0 as i32 + 150 {
+                    let i = y as usize * SCREEN_W as usize + x as usize;
+                    assert_eq!(live.pixels[i], s.pixels[i], "{x} {y}");
+                }
+            }
         }
     }
     #[test]

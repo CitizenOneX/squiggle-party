@@ -5,10 +5,10 @@ use crate::app::{Act, Ui, Wake};
 use crate::art::{ball, fill, picture, rays, spikes, thick, CROWN, PIECES};
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{Rect, Surface, BLACK, WHITE};
-use crate::game::{line, Rng};
+use crate::game::{ink, line, Rng};
 use crate::mini::{cheer, demo, Mini, Step, Turn, CLOCK, DONE};
 use crate::players::{level_name, Player};
-use crate::score::Sample;
+use crate::score::{Sample, P};
 
 /// Coins for each place, before the last round doubles them.
 const COINS: [i32; 8] = [10, 7, 5, 4, 3, 2, 1, 1];
@@ -432,6 +432,13 @@ impl Party {
 
     pub fn drawing(&self) -> bool {
         self.turn().is_some_and(Turn::drawing)
+    }
+
+    pub fn ink<S: Surface>(&self, s: &mut S, a: P, b: P) -> Rect {
+        match self.turn() {
+            Some(t) => t.ink(s, a, b),
+            None => ink(s, a, b),
+        }
     }
 
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> Act {

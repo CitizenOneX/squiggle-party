@@ -5,7 +5,7 @@ use linedraw::app::{App, Ui};
 use linedraw::art::lines;
 use linedraw::device::{SCREEN_H, SCREEN_W};
 use linedraw::fb::MemSurface;
-use linedraw::game::{ink, Rng};
+use linedraw::game::Rng;
 use linedraw::mini::{Mini, DONE};
 use linedraw::party::{Party, Stage};
 use linedraw::players::{read_profiles, Player};
@@ -110,7 +110,11 @@ fn play(p: &mut Party, ui: &Ui, mini: Mini, who: &str, now: &mut u64, rng: &mut 
     for l in strokes {
         // Counting corners and keeping to a road take more care.
         let care = match mini { Mini::Snail => 0.13, Mini::Race => 1.2, Mini::Mines => 0.5, Mini::Mirror | Mini::Flash | Mini::Twins => 2.2, Mini::Tightrope | Mini::Slice => 1.5, _ => 1.0 };
-        let l = if mini == Mini::Blind { l } else { by_hand(&l, shake * care, rng) };
+        let start = l[0];
+        let mut l = if mini == Mini::Blind { l } else { by_hand(&l, shake * care, rng) };
+        if mini == Mini::Twins {
+            l.insert(0, start); // a body begins at its head
+        }
         let slow = speed(mini) * if shake > 20.0 { 0.75 } else { 1.0 };
         *now += 400;
         let mut stroke: Vec<Sample> = Vec::new();
@@ -119,7 +123,7 @@ fn play(p: &mut Party, ui: &Ui, mini: Mini, who: &str, now: &mut u64, rng: &mut 
         for (i, at) in l.iter().enumerate() {
             if let Some(b) = stroke.last() {
                 t += (at.0 - b.at.0).hypot(at.1 - b.at.1) / slow * 1000.0;
-                ink(&mut s, b.at, *at);
+                p.ink(&mut s, b.at, *at);
             }
             stroke.push(Sample { at: *at, pressure: 1, ms: t as u64 });
             if i % every == every - 1 {

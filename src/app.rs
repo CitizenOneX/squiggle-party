@@ -5,11 +5,11 @@
 use crate::art::{ball, fill, picture, rays, CROWN, PIECES};
 use crate::device::SCREEN_W;
 use crate::fb::{Rect, Surface, BLACK, WHITE};
-use crate::game::{line, Game, Rng, Tap};
+use crate::game::{ink, line, Game, Rng, Tap};
 use crate::mini::{demo, Mini};
 use crate::party::{Best, Party};
 use crate::players::{level_name, write_profiles, Hand, Played, Player, MOST};
-use crate::score::{Level, Sample};
+use crate::score::{Level, Sample, P};
 use crate::text::Text;
 
 /// What the caller has to do after an event.
@@ -401,6 +401,14 @@ impl App {
             Screen::Party(p) => p.drawing(),
             Screen::Practice(g) => g.drawing(),
             _ => false,
+        }
+    }
+
+    /// Draws what the pen has just drawn, and says what to refresh.
+    pub fn ink<S: Surface>(&self, s: &mut S, a: P, b: P) -> Rect {
+        match &self.screen {
+            Screen::Party(p) => p.ink(s, a, b),
+            _ => ink(s, a, b),
         }
     }
 
