@@ -15,7 +15,7 @@ fn main() {
     time(&a, "length");
     a.tap(700, 1400);
     time(&a, "pick");
-    for i in 0..19 {
+    for i in 0..linedraw::mini::Mini::ALL.len() as i32 {
         let t = Instant::now();
         a.tap(200 + 311 * (i % 4), 300 + 332 * (i / 4));
         println!("game {i} made in {} ms", t.elapsed().as_millis());
@@ -29,7 +29,7 @@ fn main() {
     }
     // What follows the pen has to keep up with it.
     use linedraw::{game::Rng, mini::{Mini, Turn}, players::Hand, score::{resample, Level, Sample}};
-    for mini in [Mini::Kick, Mini::Hose, Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash, Mini::Race] {
+    for mini in [Mini::Colour, Mini::Kick, Mini::Hose, Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash, Mini::Race] {
         let mut t = Turn::new(mini, Level::Big, Hand::Right, &mut Rng::new(99));
         t.ride(linedraw::art::PIECES[3].1);
         t.shown(0);

@@ -719,7 +719,7 @@ impl Party {
                 turn.draw(s, text);
                 if self.stage == Stage::Play {
                     self.draw_clock(s, now);
-                    if self.turn().is_some_and(|t| t.left(now).is_none() && t.drawing()) && matches!(self.mini(), Mini::Mirror | Mini::Flash | Mini::Snail | Mini::Blind | Mini::Munch | Mini::Hose | Mini::Kick) {
+                    if self.turn().is_some_and(|t| t.left(now).is_none() && t.drawing()) && matches!(self.mini(), Mini::Mirror | Mini::Flash | Mini::Snail | Mini::Blind | Mini::Munch | Mini::Hose | Mini::Kick | Mini::Colour) {
                         s.fill(CLOCK, BLACK); // full until the page is on view
                     }
                     if self.mini() != Mini::Blind {

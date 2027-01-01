@@ -1,7 +1,7 @@
 # Squiggle Party
 
 A party game for the reMarkable 1. Up to eight people pass the tablet round
-and battle it out in nineteen drawing mini-games.
+and battle it out in twenty drawing mini-games.
 
 <p align="center"><img src="docs/img/party.gif" width="380" alt="A short party: three players eat a cake, steer a hamster through a maze and jump over puddles, and one of them wins"></p>
 
@@ -40,11 +40,11 @@ always about to lose the lead, and the practice happens by itself.
 | <img src="docs/img/coaster.png" width="190" alt="Roller Coaster"> | <img src="docs/img/shapes.png" width="190" alt="Shape Up!"> | <img src="docs/img/twins.png" width="190" alt="Twin Worms"> | <img src="docs/img/tightrope.png" width="190" alt="Tightrope"> |
 | **Roller Coaster**<br>Fit the right number of hills, bowls, waves or loops. | **Shape Up!**<br>Four shapes, each in one go, and what was good about them. | **Twin Worms**<br>Draw the twin's body, exactly as long. | **Tightrope**<br>Pull three ropes straight. |
 
-And three more:
+And four more:
 
-| <img src="docs/img/kick.png" width="260" alt="A ball bent around a wall of players into the goal"> | <img src="docs/img/hose.png" width="260" alt="Flowers in pots, some watered from a hose"> | <img src="docs/img/blind.png" width="260" alt="Five houses drawn with eyes shut, to vote on"> |
-|:-:|:-:|:-:|
-| **Free Kick**<br>Five kicks. Bend the ball around the wall, quickly and smoothly, before the keeper gets there. | **Thirsty Flowers**<br>Flowers pop up and soon go again. Water them with a straight line from the hose, past the sleeping cats. Invented and sketched by one of the players. | **Eyes Shut!**<br>For three or more: everybody draws the same thing without looking, and then everybody votes. |
+| <img src="docs/img/colour.png" width="190" alt="A fish with its stripes coloured in"> | <img src="docs/img/kick.png" width="190" alt="A ball bent around a wall of players into the goal"> | <img src="docs/img/hose.png" width="190" alt="Flowers in pots, some watered from a hose"> | <img src="docs/img/blind.png" width="190" alt="Five houses drawn with eyes shut, to vote on"> |
+|:-:|:-:|:-:|:-:|
+| **Colour In!**<br>A fat felt-tip pen and a picture with grey parts. Be quick, but stay inside the lines! Invented by one of the players. | **Free Kick**<br>Five kicks. Bend the ball around the wall, quickly and smoothly, before the keeper gets there. | **Thirsty Flowers**<br>Flowers pop up and soon go again. Water them with a straight line from the hose, past the sleeping cats. Invented and sketched by one of the players. | **Eyes Shut!**<br>For three or more: everybody draws the same thing without looking, and then everybody votes. |
 
 ## How drawings are scored
 
