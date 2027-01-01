@@ -81,11 +81,11 @@ fn blind(shake: f32, rng: &mut Rng) -> Vec<Vec<P>> {
 }
 
 fn speed(mini: Mini) -> f32 {
-    match mini { Mini::Race => 380.0, Mini::Stars => 800.0, _ => 620.0 }
+    match mini { Mini::Race | Mini::Puddles => 380.0, Mini::Maze => 300.0, Mini::Munch => 1100.0, Mini::Stars => 800.0, _ => 620.0 }
 }
 
 /// Plays the turn on the page, filming it if asked to.
-fn play(p: &mut Party, ui: &Ui, mini: Mini, who: &str, now: &mut u64, rng: &mut Rng, mut film: Option<&mut Film>) {
+fn play(p: &mut Party, ui: &Ui, mini: Mini, who: &str, now: &mut u64, rng: &mut Rng, mut film: Option<&mut Film>, half: Option<String>) {
     let shake = SHAKE.iter().find(|s| s.0 == who).map_or(10.0, |s| s.1);
     let mut s = MemSurface::new();
     p.draw(&mut s, ui, *now);
@@ -104,12 +104,14 @@ fn play(p: &mut Party, ui: &Ui, mini: Mini, who: &str, now: &mut u64, rng: &mut 
     let strokes = if mini == Mini::Blind { blind(shake * 0.7, rng)
     } else if mini == Mini::Mines && who == "4" {
         vec![vec![(702.0, 1420.0), (702.0, 300.0)]] // Max does not look where he is going
+    } else if mini == Mini::Puddles && who == "4" {
+        vec![p.ideal().into_iter().flatten().collect()] // nor here
     } else {
         p.ideal()
     };
     for l in strokes {
         // Counting corners and keeping to a road take more care.
-        let care = match mini { Mini::Snail => 0.13, Mini::Race => 1.2, Mini::Mines => 0.5, Mini::Mirror | Mini::Flash | Mini::Twins => 2.2, Mini::Tightrope | Mini::Slice => 1.5, _ => 1.0 };
+        let care = match mini { Mini::Snail => 0.13, Mini::Race => 1.2, Mini::Maze => 1.3, Mini::Puddles => 0.9, Mini::Squash => 0.5, Mini::Mines => 0.5, Mini::Mirror | Mini::Flash | Mini::Twins => 2.2, Mini::Tightrope | Mini::Slice => 1.5, _ => 1.0 };
         let start = l[0];
         let mut l = if mini == Mini::Blind { l } else { by_hand(&l, shake * care, rng) };
         if mini == Mini::Twins {
@@ -123,9 +125,12 @@ fn play(p: &mut Party, ui: &Ui, mini: Mini, who: &str, now: &mut u64, rng: &mut 
         for (i, at) in l.iter().enumerate() {
             if let Some(b) = stroke.last() {
                 t += (at.0 - b.at.0).hypot(at.1 - b.at.1) / slow * 1000.0;
-                p.ink(&mut s, b.at, *at);
             }
-            stroke.push(Sample { at: *at, pressure: 1, ms: t as u64 });
+            stroke.push(Sample { at: *at, pressure: p.press(*at), ms: t as u64 });
+            p.ink(&mut s, &stroke, stroke.len().saturating_sub(2));
+            if let Some(path) = half.as_ref().filter(|_| i == l.len() * 9 / 20) {
+                png(&s, path.clone());
+            }
             if i % every == every - 1 {
                 if let Some(f) = film.as_deref_mut() {
                     f.show(&s, 9);
@@ -197,14 +202,17 @@ fn main() {
             match p.stage {
                 Stage::Play => {
                     let id = p.playing().id.clone();
-                    play(&mut p, &ui, mini, &id, &mut now, &mut rng, None);
+                    play(&mut p, &ui, mini, &id, &mut now, &mut rng, None, (mini == Mini::Munch && turns == 0).then(|| format!("{dir}/munch.png")));
                     turns += 1;
                     while p.wake(now).is_some() {
                         p.tick(&mut s, &ui, now, false);
                     }
                     if turns == 1 {
                         p.draw(&mut s, &ui, now);
-                        png(&s, format!("{dir}/{}.png", format!("{mini:?}").to_lowercase()));
+                        // An empty plate says little: that one was taken half way.
+                        if mini != Mini::Munch {
+                            png(&s, format!("{dir}/{}.png", format!("{mini:?}").to_lowercase()));
+                        }
                         if mini != Mini::Blind {
                             break;
                         }
@@ -225,7 +233,7 @@ fn main() {
 
     // A short party, filmed.
     let who = vec![family[2].clone(), family[3].clone(), family[0].clone()];
-    let minis = vec![Mini::Lasso, Mini::Mines, Mini::Twins];
+    let minis = vec![Mini::Munch, Mini::Maze, Mini::Puddles];
     let mut p = Party::new(who, minis.clone(), vec![], &family, 29);
     let (mut rng, mut now, mut turns) = (Rng::new(12), 1000, 0);
     for _ in 0..200 {
@@ -235,7 +243,7 @@ fn main() {
         match p.stage {
             Stage::Play => {
                 let id = p.playing().id.clone();
-                play(&mut p, &ui, mini, &id, &mut now, &mut rng, filmed.then_some(&mut film));
+                play(&mut p, &ui, mini, &id, &mut now, &mut rng, filmed.then_some(&mut film), None);
                 turns += 1;
                 p.draw(&mut s, &ui, now);
                 while p.wake(now).is_some() {

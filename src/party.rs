@@ -5,10 +5,10 @@ use crate::app::{Act, Ui, Wake};
 use crate::art::{ball, fill, picture, rays, spikes, thick, CROWN, PIECES};
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{Rect, Surface, BLACK, WHITE};
-use crate::game::{ink, line, Rng};
+use crate::game::{line, Rng};
 use crate::mini::{cheer, demo, Mini, Step, Turn, CLOCK, DONE};
 use crate::players::{level_name, Player};
-use crate::score::{Sample, P};
+use crate::score::Sample;
 
 /// Coins for each place, before the last round doubles them.
 const COINS: [i32; 8] = [10, 7, 5, 4, 3, 2, 1, 1];
@@ -104,6 +104,8 @@ const GO: Rect = Rect::new(352, 1650, 700, 150);
 const NEXT: Rect = Rect::new(SCREEN_W - 490, 1700, 400, 130);
 const STOP: Rect = Rect::new(SCREEN_W - 190, 40, 130, 80);
 /// The points while they are counted up.
+/// What to do, or how it is going.
+const HINT: Rect = Rect::new(90, 1540, SCREEN_W - 180, 96);
 const COUNT: Rect = Rect::new(90, 1510, 1224, 130);
 
 fn vote_tile(i: usize, n: usize) -> Rect {
@@ -231,7 +233,10 @@ impl Party {
         // The same page for everyone, unless seeing it before would help.
         let seed = self.seed + if mini.secret() { at as u64 * 7907 } else { 0 };
         let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let turn = Turn::new(mini, p.level, p.hand, &mut Rng::new(seed));
+        let mut turn = Turn::new(mini, p.level, p.hand, &mut Rng::new(seed));
+        if let Some(i) = p.piece.filter(|_| mini != Mini::Maze) {
+            turn.ride(PIECES[i].1);
+        }
         (self.seats[at].turn, self.seats[at].seed) = (Some(turn), seed);
     }
 
@@ -434,20 +439,19 @@ impl Party {
         self.turn().is_some_and(Turn::drawing)
     }
 
-    pub fn ink<S: Surface>(&self, s: &mut S, a: P, b: P) -> Rect {
-        match self.turn() {
-            Some(t) => t.ink(s, a, b),
-            None => ink(s, a, b),
-        }
+    pub fn ink<S: Surface>(&self, s: &mut S, stroke: &[Sample], from: usize) -> Option<Rect> {
+        self.turn().and_then(|t| t.ink(s, stroke, from))
     }
 
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> Act {
+        let hint = self.turn().map(|t| t.hint().to_string());
         match self.turn_mut().map(|t| t.stroke(stroke)) {
             Some(Step::Over) => {
                 self.turn_over();
                 Act::Part
             }
             Some(Step::Again) => Act::Part,
+            Some(Step::More) if self.turn().map(Turn::hint) != hint.as_deref() => Act::Fast(HINT),
             _ => Act::None,
         }
     }
@@ -555,6 +559,9 @@ impl Party {
     /// A perfect go at the page on show, and the way on: for tests and previews.
     pub fn ideal(&self) -> Vec<Vec<(f32, f32)>> {
         self.turn().map_or(Vec::new(), Turn::ideal)
+    }
+    pub fn press(&self, at: (f32, f32)) -> i32 {
+        self.turn().map_or(1, |t| t.press(at))
     }
     /// Whose turn it is.
     pub fn playing(&self) -> &Player {
@@ -690,11 +697,11 @@ impl Party {
                 turn.draw(s, text);
                 if self.stage == Stage::Play {
                     self.draw_clock(s, now);
-                    if self.turn().is_some_and(|t| t.left(now).is_none() && t.drawing()) && matches!(self.mini(), Mini::Mirror | Mini::Flash | Mini::Snail | Mini::Blind) {
+                    if self.turn().is_some_and(|t| t.left(now).is_none() && t.drawing()) && matches!(self.mini(), Mini::Mirror | Mini::Flash | Mini::Snail | Mini::Blind | Mini::Munch) {
                         s.fill(CLOCK, BLACK); // full until the page is on view
                     }
                     if self.mini() != Mini::Blind {
-                        text.draw(s, 90, 1610, turn.hint(), text.fit(turn.hint(), 72.0, 1224), BLACK);
+                        text.draw(s, HINT.x, HINT.y + 70, turn.hint(), text.fit(turn.hint(), 72.0, 1224), BLACK);
                     }
                     return;
                 }

@@ -15,9 +15,9 @@ fn main() {
     time(&a, "length");
     a.tap(700, 1400);
     time(&a, "pick");
-    for i in 0..13 {
+    for i in 0..17 {
         let t = Instant::now();
-        a.tap(200 + 418 * (i % 3), 300 + 325 * (i / 3));
+        a.tap(200 + 311 * (i % 4), 300 + 332 * (i / 4));
         println!("game {i} made in {} ms", t.elapsed().as_millis());
         time(&a, "  intro");
         a.tap(700, 1720);
@@ -26,5 +26,19 @@ fn main() {
         time(&a, "  page");
         a.tap(1275, 80); a.tap(700, 1290); // stop, yes
         a.tap(700, 1200); a.tap(700, 1700); a.tap(700, 1400);
+    }
+    // What follows the pen has to keep up with it.
+    use linedraw::{game::Rng, mini::{Mini, Turn}, players::Hand, score::{resample, Level, Sample}};
+    for mini in [Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash, Mini::Race] {
+        let mut t = Turn::new(mini, Level::Big, Hand::Right, &mut Rng::new(99));
+        t.ride(linedraw::art::PIECES[3].1);
+        t.shown(0);
+        let l: Vec<Sample> = resample(&t.ideal()[0], 600).into_iter().map(|at| Sample { at, pressure: t.press(at), ms: 0 }).collect();
+        let start = Instant::now();
+        for i in 1..l.len() { t.ink(&mut s, &l[..=i], i - 1); }
+        let each = start.elapsed().as_micros() as f32 / 599.0;
+        let start = Instant::now();
+        t.stroke(l);
+        println!("{mini:?}: {each:.1} us a point, {} us for the end of the stroke", start.elapsed().as_micros());
     }
 }

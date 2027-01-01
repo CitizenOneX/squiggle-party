@@ -100,7 +100,7 @@ fn main() {
                         before = *q;
                         now += 2;
                         let u = i as f32 / m as f32;
-                        Sample { at: (q.0 + shake * (d * a * 0.4).sin(), q.1 + shake * b * u + shake * 0.6 * (d * a * 0.27).cos()), pressure: 1, ms: now + (d * 1.6) as u64 }
+                        Sample { at: (q.0 + shake * (d * a * 0.4).sin(), q.1 + shake * b * u + shake * 0.6 * (d * a * 0.27).cos()), pressure: p.press(*q), ms: now + (d * 1.6) as u64 }
                     }).collect();
                     now += 1500;
                     p.stroke(st);

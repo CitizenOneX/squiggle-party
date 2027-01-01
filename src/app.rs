@@ -9,7 +9,7 @@ use crate::game::{ink, line, Game, Rng, Tap};
 use crate::mini::{demo, Mini};
 use crate::party::{Best, Party};
 use crate::players::{level_name, write_profiles, Hand, Played, Player, MOST};
-use crate::score::{Level, Sample, P};
+use crate::score::{Level, Sample};
 use crate::text::Text;
 
 /// What the caller has to do after an event.
@@ -135,7 +135,7 @@ fn tile(i: usize) -> Rect {
     Rect::new(90 + 418 * (i as i32 % 3), 230 + 440 * (i as i32 / 3), 388, 410)
 }
 fn mini_at(i: usize) -> Rect {
-    Rect::new(90 + 418 * (i as i32 % 3), 190 + 325 * (i as i32 / 3), 388, 305)
+    Rect::new(90 + 311 * (i as i32 % 4), 190 + 332 * (i as i32 / 4), 291, 312)
 }
 
 impl App {
@@ -406,10 +406,11 @@ impl App {
     }
 
     /// Draws what the pen has just drawn, and says what to refresh.
-    pub fn ink<S: Surface>(&self, s: &mut S, a: P, b: P) -> Rect {
+    /// That is, what the stroke has gained since its point `from` was shown.
+    pub fn ink<S: Surface>(&self, s: &mut S, stroke: &[Sample], from: usize) -> Option<Rect> {
         match &self.screen {
-            Screen::Party(p) => p.ink(s, a, b),
-            _ => ink(s, a, b),
+            Screen::Party(p) => p.ink(s, stroke, from),
+            _ => stroke.get(from..)?.windows(2).map(|w| ink(s, w[0].at, w[1].at)).reduce(Rect::with),
         }
     }
 

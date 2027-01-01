@@ -28,9 +28,10 @@ fn main() {
         let waited = field(l, "waited").and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
         t.shown(0);
         let xyt = l.split("\"xyt\":[").nth(1).unwrap_or("").trim_end_matches('}').trim_end_matches(']');
+        let each = if mini == Mini::Squash { 4 } else { 3 };
         for s in xyt.split("]],").filter(|s| !s.is_empty()) {
             let v: Vec<f32> = s.split(['[', ']', ',']).filter_map(|v| v.parse().ok()).collect();
-            t.stroke(v.chunks_exact(3).map(|p| Sample { at: (p[0], p[1]), pressure: 1, ms: waited + p[2] as u64 }).collect());
+            t.stroke(v.chunks_exact(each).map(|p| Sample { at: (p[0], p[1]), pressure: p.get(3).map_or(1, |p| *p as i32), ms: waited + p[2] as u64 }).collect());
         }
         if !t.over() {
             t.finish();

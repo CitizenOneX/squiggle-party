@@ -268,8 +268,8 @@ fn run() -> io::Result<&'static str> {
                 if then == Then::Page {
                     a.draw(&mut fb, now());
                     // A line begun meanwhile.
-                    for w in stroke.iter().flat_map(|s| s.windows(2)) {
-                        a.ink(&mut fb, w[0].at, w[1].at);
+                    if let Some(s) = &stroke {
+                        a.ink(&mut fb, s, 0);
                     }
                     next = Some((fb.update(Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)?, Then::Shown));
                 } else {
@@ -287,7 +287,8 @@ fn run() -> io::Result<&'static str> {
             }
         }
         if fds[0].revents != 0 {
-            let mut dirty: Option<Rect> = None;
+            // How much of the stroke has been shown.
+            let shown = stroke.as_ref().map_or(0, |s| s.len() - 1);
             let mut lifted = false;
             for (kind, code, value) in events(&mut pen) {
                 match (kind, code) {
@@ -312,13 +313,7 @@ fn run() -> io::Result<&'static str> {
                                 tapped = Some(p);
                             }
                         } else if let Some(s) = stroke.as_mut().filter(|_| !lifted) {
-                            let last = s[s.len() - 1].at;
                             s.push(Sample { at, pressure, ms: now() });
-                            let r = a.ink(&mut fb, last, at);
-                            dirty = Some(dirty.map_or(r, |d| {
-                                let (x, y) = (d.x.min(r.x), d.y.min(r.y));
-                                Rect::new(x, y, (d.x + d.w).max(r.x + r.w) - x, (d.y + d.h).max(r.y + r.h) - y)
-                            }));
                         } else if waiting {
                             // Ignored until lifted.
                         } else if pen_tap.is_none() && a.on_button(px.0, px.1) {
@@ -339,6 +334,7 @@ fn run() -> io::Result<&'static str> {
             }
             pen_seen = Some(Instant::now());
             // While the panel goes black there is no ink to show yet.
+            let dirty = stroke.as_ref().filter(|s| shown == 0 || s.len() > shown + 1).and_then(|s| a.ink(&mut fb, s, shown));
             let black = next.is_some_and(|n| n.1 == Then::Page);
             if let Some(r) = dirty.and_then(Rect::clipped).filter(|_| !black) {
                 fb.update(r, Waveform::A2, UpdateMode::Partial)?;
