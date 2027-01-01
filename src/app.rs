@@ -129,7 +129,7 @@ fn key(row: usize, i: usize) -> Rect {
     Rect::new(90 + 61 * row as i32 + 123 * i as i32, 360 + 118 * row as i32, 116, 110)
 }
 fn piece_at(i: usize) -> Rect {
-    Rect::new(90 + 204 * (i as i32 % 6), 960 + 204 * (i as i32 / 6), 194, 194)
+    Rect::new(90 + 176 * (i as i32 % 7), 960 + 204 * (i as i32 / 7), 168, 194)
 }
 fn tile(i: usize) -> Rect {
     Rect::new(90 + 418 * (i as i32 % 3), 230 + 440 * (i as i32 / 3), 388, 410)
@@ -311,7 +311,7 @@ impl App {
     }
 
     fn tap_edit(&mut self, b: B) -> Act {
-        let pieces = piece_at(0).with(piece_at(11));
+        let pieces = (1..PIECES.len()).map(piece_at).fold(piece_at(0), Rect::with);
         let lower = |e: &Edit| e.draft.name.ends_with(|c: char| c.is_alphabetic());
         if let (B::Piece(i), Screen::Edit(e)) = (b, &self.screen) {
             if self.taken(i, e) {

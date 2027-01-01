@@ -3,6 +3,7 @@ pub mod art;
 pub mod bumps;
 pub mod chord;
 pub mod critters;
+pub mod kick;
 pub mod device;
 pub mod fb;
 pub mod game;

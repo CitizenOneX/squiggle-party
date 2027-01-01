@@ -1,7 +1,7 @@
 # Squiggle Party
 
 A party game for the reMarkable 1. Up to eight people pass the tablet round
-and battle it out in eighteen drawing mini-games.
+and battle it out in nineteen drawing mini-games.
 
 <p align="center"><img src="docs/img/party.gif" width="380" alt="A short party: three players eat a cake, steer a hamster through a maze and jump over puddles, and one of them wins"></p>
 
@@ -40,11 +40,11 @@ always about to lose the lead, and the practice happens by itself.
 | <img src="docs/img/coaster.png" width="190" alt="Roller Coaster"> | <img src="docs/img/shapes.png" width="190" alt="Shape Up!"> | <img src="docs/img/twins.png" width="190" alt="Twin Worms"> | <img src="docs/img/tightrope.png" width="190" alt="Tightrope"> |
 | **Roller Coaster**<br>Fit the right number of hills, bowls, waves or loops. | **Shape Up!**<br>Four shapes, each in one go, and what was good about them. | **Twin Worms**<br>Draw the twin's body, exactly as long. | **Tightrope**<br>Pull three ropes straight. |
 
-And two more:
+And three more:
 
-| <img src="docs/img/hose.png" width="280" alt="Flowers in pots, some watered from a hose"> | <img src="docs/img/blind.png" width="280" alt="Five houses drawn with eyes shut, to vote on"> |
-|:-:|:-:|
-| **Thirsty Flowers**<br>Flowers pop up and soon go again. Water them with a straight line from the hose, past the sleeping cats. Invented and sketched by one of the players. | **Eyes Shut!**<br>For three or more: everybody draws the same thing without looking, and then everybody votes. |
+| <img src="docs/img/kick.png" width="260" alt="A ball bent around a wall of players into the goal"> | <img src="docs/img/hose.png" width="260" alt="Flowers in pots, some watered from a hose"> | <img src="docs/img/blind.png" width="260" alt="Five houses drawn with eyes shut, to vote on"> |
+|:-:|:-:|:-:|
+| **Free Kick**<br>Five kicks. Bend the ball around the wall, quickly and smoothly, before the keeper gets there. | **Thirsty Flowers**<br>Flowers pop up and soon go again. Water them with a straight line from the hose, past the sleeping cats. Invented and sketched by one of the players. | **Eyes Shut!**<br>For three or more: everybody draws the same thing without looking, and then everybody votes. |
 
 ## How drawings are scored
 
@@ -148,6 +148,7 @@ To add a mini-game, add a variant to `Mini` and `Puzzle` in
 [`src/mini.rs`](src/mini.rs), with how its page is made, drawn and scored, and
 its `ideal` solution, which the demonstration and the tests use. The rest:
 
+- [`src/kick.rs`](src/kick.rs): free kicks, and how smooth a curve is
 - [`src/critters.rs`](src/critters.rs): what moves with the pen, mazes, puddles, snakes
 - [`src/party.rs`](src/party.rs): turns, places, coins, the board
 - [`src/app.rs`](src/app.rs): the way in, and the players

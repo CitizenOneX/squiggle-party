@@ -458,7 +458,10 @@ impl Party {
                 Act::Part
             }
             Some(Step::Again) => Act::Part,
-            Some(Step::More) if self.turn().map(Turn::hint) != hint.as_deref() => Act::Fast(HINT),
+            Some(Step::More) if self.turn().map(Turn::hint) != hint.as_deref() => {
+                let moved = self.turn().and_then(Turn::moved);
+                Act::Fast(moved.map_or(HINT, |m| m.with(HINT)))
+            }
             _ => Act::None,
         }
     }
@@ -716,7 +719,7 @@ impl Party {
                 turn.draw(s, text);
                 if self.stage == Stage::Play {
                     self.draw_clock(s, now);
-                    if self.turn().is_some_and(|t| t.left(now).is_none() && t.drawing()) && matches!(self.mini(), Mini::Mirror | Mini::Flash | Mini::Snail | Mini::Blind | Mini::Munch | Mini::Hose) {
+                    if self.turn().is_some_and(|t| t.left(now).is_none() && t.drawing()) && matches!(self.mini(), Mini::Mirror | Mini::Flash | Mini::Snail | Mini::Blind | Mini::Munch | Mini::Hose | Mini::Kick) {
                         s.fill(CLOCK, BLACK); // full until the page is on view
                     }
                     if self.mini() != Mini::Blind {
