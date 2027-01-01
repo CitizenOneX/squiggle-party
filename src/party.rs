@@ -148,7 +148,7 @@ pub(crate) fn thumbnail<S: Surface>(s: &mut S, ui: &Ui, turn: &Turn, r: Rect) {
 
 impl Party {
     pub fn new(players: Vec<Player>, minis: Vec<Mini>, bests: Vec<Best>, everybody: &[Player], seed: u64) -> Party {
-        let mut rng = Rng::new(seed);
+        let mut rng = Rng::mixed(seed);
         let mut order: Vec<usize> = (0..players.len()).collect();
         rng.shuffle(&mut order);
         let seats = players.into_iter().map(|player| Seat { player, coins: 0, shown: 0, turn: None, seed: 0, points: 0, gain: 0, place: 0, best: 0, last_places: 0, sum: 0, record: false }).collect();
@@ -838,3 +838,22 @@ fn confetti<S: Surface>(s: &mut S, c: (f32, f32), r: f32, kind: usize) {
 }
 
 const _: () = assert!(NEXT.y + NEXT.h < SCREEN_H);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everybody_is_as_likely_to_go_first() {
+        let mut app = Rng::new(1_798_804_543_000_000_000);
+        for n in [2, 3, 7] {
+            let all: Vec<Player> = (0..n).map(|i| Player::new(&i.to_string(), crate::players::Hand::Right)).collect();
+            let mut first = vec![0; n];
+            for _ in 0..700 * n {
+                let p = Party::new(all.clone(), vec![Mini::Race], vec![], &all, (app.next() * 1e9) as u64);
+                first[p.order[0]] += 1;
+            }
+            assert!(first.iter().all(|c| (600..800).contains(c)), "{first:?}");
+        }
+    }
+}
