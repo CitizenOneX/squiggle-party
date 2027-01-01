@@ -1,8 +1,12 @@
 //! Framebuffer access and e-paper refresh for the reMarkable 1 (i.MX EPDC).
 //!
 //! The framebuffer is RGB565, addressed in portrait. Drawing only changes
-//! memory; nothing appears until a region is sent to the display controller
-//! with a waveform.
+//! a page in memory; nothing appears until a region is sent to the display
+//! controller with a waveform.
+//!
+//! The controller reads the framebuffer some time after it is asked to
+//! refresh. So nothing half drawn may ever be in there: `update` copies over
+//! what is finished.
 
 use crate::device::{FB_PATH, SCREEN_H, SCREEN_W};
 use std::fs::{File, OpenOptions};
@@ -200,6 +204,8 @@ impl Surface for MemSurface {
 
 pub struct Framebuffer {
     file: File,
+    /// Where everything is drawn, with the framebuffer's stride.
+    page: Vec<u16>,
     ptr: *mut u8,
     len: usize,
     stride: usize,
@@ -235,7 +241,7 @@ impl Framebuffer {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Framebuffer { file, ptr: ptr as *mut u8, len, stride, next_marker: 1, abi: None })
+        Ok(Framebuffer { file, page: vec![WHITE; len / 2], ptr: ptr as *mut u8, len, stride, next_marker: 1, abi: None })
     }
 
     /// Which `MXCFB_SEND_UPDATE` layout the kernel accepted, once known.
@@ -244,9 +250,12 @@ impl Framebuffer {
     }
 
 
-    /// Queue a refresh of `rect` and return its marker.
+    /// Hand what is drawn in `rect` to the panel: queue a refresh, and return
+    /// its marker.
     pub fn update(&mut self, rect: Rect, waveform: Waveform, mode: UpdateMode) -> io::Result<u32> {
         let r = rect.clipped().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty region"))?;
+        let front = unsafe { std::slice::from_raw_parts_mut(self.ptr as *mut u16, self.len / 2) };
+        hand_over(&self.page, front, self.stride / 2, r);
         let marker = self.next_marker;
         self.next_marker = self.next_marker.wrapping_add(1).max(1);
         let head = UpdateHead {
@@ -291,6 +300,14 @@ impl Framebuffer {
     }
 }
 
+/// Copies `r`, which has to be on the screen, from one page to another.
+fn hand_over(from: &[u16], to: &mut [u16], stride: usize, r: Rect) {
+    for y in r.y..r.y + r.h {
+        let o = y as usize * stride + r.x as usize;
+        to[o..o + r.w as usize].copy_from_slice(&from[o..o + r.w as usize]);
+    }
+}
+
 fn wait_on(file: &File, marker: u32) -> io::Result<()> {
     let mut data = MarkerData { update_marker: marker, collision_test: 0 };
     let r = unsafe { libc::ioctl(file.as_raw_fd(), WAIT_FOR_UPDATE_COMPLETE as _, &mut data) };
@@ -312,46 +329,18 @@ impl Waiter {
     }
 }
 
-impl Framebuffer {
-    /// The pixels of `rect`, to put back later with `paste`.
-    pub fn copy(&self, rect: Rect) -> Vec<u8> {
-        let Some(r) = rect.clipped() else { return Vec::new() };
-        let mut out = Vec::with_capacity((r.w * r.h * 2) as usize);
-        for y in r.y..r.y + r.h {
-            let off = y as usize * self.stride + r.x as usize * 2;
-            out.extend_from_slice(unsafe { std::slice::from_raw_parts(self.ptr.add(off), r.w as usize * 2) });
-        }
-        out
-    }
-
-    pub fn paste(&mut self, rect: Rect, pixels: &[u8]) {
-        let Some(r) = rect.clipped() else { return };
-        let line = r.w as usize * 2;
-        if pixels.len() != line * r.h as usize {
-            return;
-        }
-        for (i, y) in (r.y..r.y + r.h).enumerate() {
-            let off = y as usize * self.stride + r.x as usize * 2;
-            unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off), line) }.copy_from_slice(&pixels[i * line..(i + 1) * line]);
-        }
-    }
-}
-
 impl Surface for Framebuffer {
     fn fill(&mut self, rect: Rect, colour: u16) {
         let Some(r) = rect.clipped() else { return };
         for y in r.y..r.y + r.h {
-            let off = y as usize * self.stride + r.x as usize * 2;
-            debug_assert!(off + r.w as usize * 2 <= self.len);
-            let row = unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off) as *mut u16, r.w as usize) };
-            row.fill(colour);
+            let o = y as usize * (self.stride / 2) + r.x as usize;
+            self.page[o..o + r.w as usize].fill(colour);
         }
     }
 
     fn set(&mut self, x: i32, y: i32, colour: u16) {
         if (0..SCREEN_W).contains(&x) && (0..SCREEN_H).contains(&y) {
-            let off = y as usize * self.stride + x as usize * 2;
-            unsafe { (self.ptr.add(off) as *mut u16).write(colour) };
+            self.page[y as usize * (self.stride / 2) + x as usize] = colour;
         }
     }
 }
@@ -377,6 +366,15 @@ mod tests {
     fn grey_endpoints() {
         assert_eq!(grey16(0), BLACK);
         assert_eq!(grey16(15), WHITE);
+    }
+
+    #[test]
+    fn only_what_is_refreshed_is_handed_over() {
+        let (from, mut to) = (vec![BLACK; 2000 * 10], vec![WHITE; 2000 * 10]);
+        hand_over(&from, &mut to, 2000, Rect::new(5, 2, 3, 4));
+        let black: Vec<usize> = (0..to.len()).filter(|i| to[*i] == BLACK).collect();
+        assert_eq!(black.len(), 12);
+        assert!(black.iter().all(|i| Rect::new(5, 2, 3, 4).has((i % 2000) as i32, (i / 2000) as i32)));
     }
 
     #[test]
