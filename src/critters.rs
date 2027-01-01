@@ -106,7 +106,7 @@ impl Ground {
 }
 
 /// Whether anything within `r` of `p` can be in the rectangle.
-fn within(rect: Rect, p: P, r: f32) -> bool {
+pub(crate) fn within(rect: Rect, p: P, r: f32) -> bool {
     p.0 + r >= rect.x as f32 && p.0 - r <= (rect.x + rect.w) as f32 && p.1 + r >= rect.y as f32 && p.1 - r <= (rect.y + rect.h) as f32
 }
 

@@ -8,6 +8,7 @@ use crate::critters::{self, brush, draw_puddle, draw_road, Clip, Ground, Maze, P
 use crate::device::{PX_PER_MM, SCREEN_W};
 use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
 use crate::game::{disc, dot, line, path, Rng};
+use crate::kick::{self, Scene, Shot, FIELD, KICKS};
 use crate::players::Hand;
 use crate::score::{dist, resample, scale, score, Exercise, Level, Sample, P};
 use crate::text::Text;
@@ -33,11 +34,12 @@ pub enum Mini {
     Puddles,
     Squash,
     Hose,
+    Kick,
 }
 
 impl Mini {
-    pub const ALL: [Mini; 18] = [
-        Mini::Hose, Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash,
+    pub const ALL: [Mini; 19] = [
+        Mini::Kick, Mini::Hose, Mini::Munch, Mini::Maze, Mini::Puddles, Mini::Squash,
         Mini::Race, Mini::Mirror, Mini::Slice, Mini::Mines, Mini::Lasso, Mini::Snail, Mini::Flash,
         Mini::Stars, Mini::Coaster, Mini::Shapes, Mini::Tightrope, Mini::Twins, Mini::Blind,
     ];
@@ -62,6 +64,7 @@ impl Mini {
             Mini::Puddles => "Muddy Puddles",
             Mini::Squash => "Squashy Snakes",
             Mini::Hose => "Thirsty Flowers",
+            Mini::Kick => "Free Kick",
         }
     }
 
@@ -85,6 +88,7 @@ impl Mini {
             Mini::Maze => &["Ride through the maze to the sunflower.", "Quick! But every wall you bump into", "costs points."],
             Mini::Puddles => &["Run to the finish! To jump over", "a puddle, lift the pen and land", "on the other side. Splat costs 2 seconds."],
             Mini::Hose => &["Water the flowers before they go!", "Straight lines from the hose to the pot,", "but don't splash the sleeping cats!"],
+            Mini::Kick => &["Five free kicks! Bend the ball", "around the wall, into the goal.", "A quick, smooth kick beats the keeper."],
             Mini::Squash => &["Fill the snakes from tail to head.", "Press hard where they are fat,", "and very softly where they are thin."],
         }
     }
@@ -97,7 +101,7 @@ impl Mini {
 
     /// Whether it would help to have seen someone else's page.
     pub fn own_page(self) -> bool {
-        self.secret() || self == Mini::Hose
+        self.secret() || matches!(self, Mini::Hose | Mini::Kick)
     }
 
     /// Time for the whole turn (ms), for the games with a clock on the page.
@@ -109,6 +113,7 @@ impl Mini {
             Mini::Blind => Some(25_000),
             Mini::Munch => Some(35_000),
             Mini::Hose => Some(30_000),
+            Mini::Kick => Some(60_000),
             _ => None,
         }
     }
@@ -180,6 +185,7 @@ enum Puzzle {
     Puddles { road: Vec<P>, half: f32, at: Vec<Puddle>, ground: Ground },
     Squash(Vec<Snake>),
     Hose { pots: Vec<Pot>, stay: u64 },
+    Kick(Vec<Scene>),
 }
 
 /// What a stroke led to.
@@ -224,6 +230,10 @@ pub struct Turn {
     /// Which of each pot's cats got wet, and how a cat looks dry and wet.
     splashed: Vec<[bool; 2]>,
     cats: [Sprite; 2],
+    /// The free kick on show, and how those taken went.
+    kick: usize,
+    shots: Vec<Shot>,
+    team: kick::Art,
     /// Where there is ink to be wiped off.
     mess: Option<Rect>,
 }
@@ -750,9 +760,10 @@ impl Turn {
                 let (_, pots) = gardens.into_iter().max_by_key(|g| g.0).unwrap();
                 Puzzle::Hose { pots, stay }
             }
+            Mini::Kick => Puzzle::Kick((0..KICKS).map(|i| Scene::new(level, i, rng)).collect()),
             Mini::Squash => Puzzle::Squash((0..3).map(|i| Snake::new(430.0 + 420.0 * i as f32, 1 + i.min(1) + level as usize, rng)).collect()),
         };
-        let mut t = Turn { mini, level, puzzle, strokes: Vec::new(), part: Vec::new(), hint: String::new(), looking: mini.secret(), began: None, score: None, labels: Vec::new(), rider: Default::default(), wet: Vec::new(), shown: Vec::new(), flowers: Default::default(), splashed: Vec::new(), cats: Default::default(), mess: None };
+        let mut t = Turn { mini, level, puzzle, strokes: Vec::new(), part: Vec::new(), hint: String::new(), looking: mini.secret(), began: None, score: None, labels: Vec::new(), rider: Default::default(), wet: Vec::new(), shown: Vec::new(), flowers: Default::default(), splashed: Vec::new(), cats: Default::default(), kick: 0, shots: Vec::new(), team: Default::default(), mess: None };
         if let Puzzle::Hose { pots, .. } = &t.puzzle {
             t.splashed = vec![[false; 2]; pots.len()];
             t.cats = critters::CATS.map(|c| Sprite::new(c, 124.0));
@@ -793,6 +804,7 @@ impl Turn {
             Mini::Munch => "Munch munch munch! Lift the pen when it's gone.",
             Mini::Maze => "To the sunflower! Mind the walls.",
             Mini::Puddles => "Lift the pen to jump over the puddles!",
+            Mini::Kick => "Bend it around the wall!",
             Mini::Hose => "Straight to the flowers! Mind the cats!",
             Mini::Squash => "Hard where it's fat, softly where it's thin!",
         }
@@ -850,6 +862,9 @@ impl Turn {
         }
         if self.mini == Mini::Hose {
             return self.water(stroke);
+        }
+        if self.mini == Mini::Kick {
+            return self.shoot(stroke);
         }
         let pts: Vec<P> = stroke.iter().map(|s| s.at).collect();
         let long = length(&pts);
@@ -1020,8 +1035,50 @@ impl Turn {
         Step::More
     }
 
+    fn shoot(&mut self, stroke: Vec<Sample>) -> Step {
+        if let Some(next) = self.whistle() {
+            if stroke[0].ms < next {
+                return Step::More; // the last one is still in the net
+            }
+            self.kick += 1;
+        }
+        let Puzzle::Kick(scenes) = &self.puzzle else { return Step::More };
+        let scene = &scenes[self.kick];
+        if dist(stroke[0].at, scene.ball) > 130.0 {
+            self.hint = "Start at the ball!".into();
+            return Step::Again;
+        }
+        let Some(shot) = scene.kick(&stroke) else {
+            self.hint = "All the way into the goal!".into();
+            return Step::Again;
+        };
+        self.hint = shot.said().into();
+        self.shots.push(shot);
+        self.strokes.push(stroke);
+        self.part.push(self.kick);
+        if self.shots.len() == KICKS {
+            self.finish();
+            return Step::Over;
+        }
+        Step::More
+    }
+
+    /// When the next free kick is set up, if one has just been taken.
+    fn whistle(&self) -> Option<u64> {
+        let last = self.strokes.last()?.last()?;
+        (self.mini == Mini::Kick && self.shots.len() > self.kick && self.drawing()).then_some(last.ms + 1300)
+    }
+
+    /// What a stroke changes besides its own ink.
+    pub fn moved(&self) -> Option<Rect> {
+        self.whistle().map(|_| FIELD)
+    }
+
     /// When the page changes by itself: how long from now.
     pub fn next_change(&self, now: u64) -> Option<u64> {
+        if let Some(next) = self.whistle() {
+            return Some(next.saturating_sub(now));
+        }
         let Puzzle::Hose { pots, stay, .. } = &self.puzzle else { return None };
         if self.mess.is_some() {
             return Some(220); // time to see the line
@@ -1034,6 +1091,18 @@ impl Turn {
     /// While the pen is `busy`, nothing is taken away. Returns what to
     /// refresh, and whether there is something new to say.
     pub fn change<S: Surface>(&mut self, s: &mut S, now: u64, busy: bool) -> Option<(Rect, bool)> {
+        if let Some(next) = self.whistle() {
+            if busy || now < next {
+                return None;
+            }
+            self.kick += 1;
+            self.hint = self.asks().into();
+            s.fill(FIELD, WHITE);
+            self.ground(s, FIELD);
+            self.rider(s, self.rest());
+            kick::tally(s, &self.team, &self.shots);
+            return Some((FIELD, true));
+        }
         let (Puzzle::Hose { pots, stay, .. }, Some(began)) = (&self.puzzle, self.began) else { return None };
         let t = now.saturating_sub(began);
         let mut dirty = self.mess.filter(|_| !busy);
@@ -1085,6 +1154,9 @@ impl Turn {
     /// In a game where things happen by the clock: when a perfect player
     /// would begin the stroke `i` of the `ideal`.
     pub fn cue(&self, i: usize) -> Option<u64> {
+        if self.mini == Mini::Kick {
+            return self.whistle().map(|w| w + 200);
+        }
         let Puzzle::Hose { pots, .. } = &self.puzzle else { return None };
         Some(self.began? + pots.get(i)?.from + 300)
     }
@@ -1350,6 +1422,15 @@ impl Turn {
                     n => format!("{n} of {all} watered. The rest are still thirsty."),
                 })
             }
+            Puzzle::Kick(_) => {
+                let goals = self.shots.iter().filter(|s| s.end == kick::End::Goal).count();
+                (self.shots.iter().map(Shot::points).sum::<f32>() / KICKS as f32, match goals {
+                    0 => "No goals, but what a wall!".into(),
+                    1 => "1 goal! And the crowd goes wild!".into(),
+                    KICKS => "5 goals out of 5! Is your name Messi?".into(),
+                    n => format!("{n} goals out of {KICKS}!"),
+                })
+            }
             Puzzle::Blind(what) => (0.0, format!("It's {what}! Of course it is.")),
         };
         self.labels = labels;
@@ -1412,6 +1493,7 @@ impl Turn {
                 out
             }
             Puzzle::Squash(s) => s.iter().map(|s| s.mid.clone()).collect(),
+            Puzzle::Kick(scenes) => scenes.iter().map(|s| s.ideal.clone()).collect(),
             Puzzle::Hose { pots, .. } => pots.iter().map(|p| {
                 let d = dist(p.at, NOZZLE);
                 resample(&[NOZZLE, (p.at.0 + (NOZZLE.0 - p.at.0) / d * 90.0, p.at.1 + (NOZZLE.1 - p.at.1) / d * 90.0)], 60)
@@ -1429,6 +1511,11 @@ impl Turn {
 
     /// Who is to move along with the pen, as a picture.
     pub fn ride(&mut self, art: &str) {
+        if self.mini == Mini::Kick {
+            // The ball goes with the pen, and the piece has kicked it.
+            self.rider = [Sprite::new(kick::BALL, 64.0), Sprite::new(art, 130.0)];
+            return;
+        }
         let size = match &self.puzzle {
             Puzzle::Munch { r, .. } => 1.36 * r,
             Puzzle::Maze(m) => 0.66 * m.cell,
@@ -1440,6 +1527,10 @@ impl Turn {
 
     /// Where the rider waits while the pen is up.
     fn rest(&self) -> P {
+        if let Puzzle::Kick(scenes) = &self.puzzle {
+            let drawn = self.strokes.get(self.kick).and_then(|l| l.last());
+            return self.shots.get(self.kick).map(|s| s.at).or(drawn.map(|p| p.at)).unwrap_or(scenes[self.kick].ball);
+        }
         match (self.strokes.last().and_then(|s| s.last()), &self.puzzle) {
             (Some(p), _) => p.at,
             (_, Puzzle::Maze(m)) => m.way[0],
@@ -1459,6 +1550,12 @@ impl Turn {
         match &self.puzzle {
             Puzzle::Maze(m) => m.draw(s, part),
             Puzzle::Puddles { ground, .. } => ground.draw(s, part),
+            Puzzle::Kick(scenes) => {
+                let scene = &scenes[self.kick];
+                scene.draw(s, &self.team, self.shots.get(self.kick), part);
+                let by = if scene.ball.0 > MID.0 { 125.0 } else { -125.0 };
+                self.rider[1].draw(s, (scene.ball.0 + by, scene.ball.1 - 10.0));
+            }
             _ => {}
         }
     }
@@ -1601,6 +1698,10 @@ impl Turn {
                 snake.head(s);
             },
             Puzzle::Hose { .. } => self.garden(s),
+            Puzzle::Kick(_) => {
+                self.ground(s, FIELD);
+                kick::tally(s, &self.team, &self.shots);
+            }
             Puzzle::Blind(_) => if !over {
                 text.centred(s, MID.0 as i32, 330, &self.hint, text.fit(&self.hint, 100.0, 1224), BLACK);
             },
@@ -1612,14 +1713,23 @@ impl Turn {
                 Puzzle::Hose { .. } => if over || self.began.is_none() {
                     path(s, &l.iter().map(|p| p.at).collect::<Vec<_>>(), if over { 3 } else { 6 }, if over { grey } else { BLACK }, false);
                 },
+                // Only the last, as the others went past another wall.
+                Puzzle::Kick(_) if !self.strokes.get(self.kick).is_some_and(|k| std::ptr::eq(k, l)) => {}
                 Puzzle::Squash(_) => l.windows(2).for_each(|w| {
                     squash(s, &w[0], &w[1]);
                 }),
                 _ => l.windows(2).for_each(|w| line(s, w[0].at, w[1].at, 5, BLACK, 0)),
             }
         }
-        if matches!(self.mini, Mini::Munch | Mini::Maze | Mini::Puddles) {
+        if matches!(self.mini, Mini::Munch | Mini::Maze | Mini::Puddles | Mini::Kick) {
             self.rider(s, self.rest());
+        }
+        if let Some(shot) = self.shots.get(self.kick) {
+            // On the grass, where nobody stands.
+            let at = (if self.strokes[self.kick][0].at.0 > MID.0 { 300.0 } else { 1104.0 }, 1200.0);
+            fill(s, &[spikes(at, 190.0, 13, 0.68)], BLACK);
+            fill(s, &[spikes(at, 172.0, 13, 0.68)], WHITE);
+            text.centred(s, at.0 as i32, at.1 as i32 + 24, shot.word(), 72.0, BLACK);
         }
         if let Puzzle::Squash(snakes) = &self.puzzle {
             for (i, snake) in snakes.iter().enumerate().filter(|(i, _)| self.part.contains(i)) {
@@ -1698,6 +1808,9 @@ impl Turn {
         let around = |p: P, r: f32| Rect::new((p.0 - r) as i32 - 1, (p.1 - r) as i32 - 1, 2 * r as i32 + 3, 2 * r as i32 + 3);
         let all = |r: f32| new.iter().map(|p| around(p.at, r)).reduce(Rect::with);
         let before = if from == 0 { self.rest() } else { new[0].at };
+        if self.whistle().is_some() {
+            return None; // the ball is not back yet
+        }
         match &self.puzzle {
             Puzzle::Twins(t) => {
                 thick(s, &new.iter().map(|p| p.at).collect::<Vec<_>>(), WORM, BLACK);
@@ -1719,8 +1832,8 @@ impl Turn {
                 self.rider(s, at);
                 Some(all(r + 2.0)?.with(around(before, r + 2.0)))
             }
-            Puzzle::Maze(_) | Puzzle::Puddles { .. } => {
-                let r = match &self.puzzle { Puzzle::Maze(m) => 0.33 * m.cell, Puzzle::Puddles { half, .. } => 0.65 * half, _ => 0.0 } + 7.0;
+            Puzzle::Maze(_) | Puzzle::Puddles { .. } | Puzzle::Kick(_) => {
+                let r = match &self.puzzle { Puzzle::Maze(m) => 0.33 * m.cell, Puzzle::Puddles { half, .. } => 0.65 * half, _ => 32.0 } + 7.0;
                 // A new stroke may have been shown with just its first point.
                 let holes = [before, new[0].at].map(|p| around(p, r));
                 for (i, hole) in holes.into_iter().enumerate().filter(|(i, _)| *i == 0 || from == 0) {
@@ -1729,7 +1842,8 @@ impl Turn {
                     self.ground(&mut c, hole);
                     let was = if i == 0 { before } else { new[0].at };
                     let near = |w: &[Sample]| dist(w[0].at, was).min(dist(w[1].at, was)) < 2.0 * r + 60.0;
-                    for l in self.strokes.iter().map(|l| &l[..]).chain([&stroke[..=from.min(stroke.len() - 1)]]) {
+                    let old = if self.mini == Mini::Kick { &[] } else { &self.strokes[..] };
+                    for l in old.iter().map(|l| &l[..]).chain([&stroke[..=from.min(stroke.len() - 1)]]) {
                         l.windows(2).filter(|w| near(w)).for_each(|w| line(&mut c, w[0].at, w[1].at, 5, BLACK, 0));
                     }
                 }
@@ -1861,6 +1975,9 @@ pub fn demo(mini: Mini, level: Level, hand: Hand, rng: &mut Rng) -> Turn {
         // sit on the sunflower it is looking for.
         let n = t.strokes[0].len() * if mini == Mini::Munch { 9 } else { 12 } / 20;
         t.strokes[0].truncate(n);
+    }
+    if mini == Mini::Kick {
+        t.strokes.truncate(1);
     }
     if mini == Mini::Hose {
         // Some have had their water, and one is getting it.
@@ -2140,6 +2257,60 @@ mod tests {
                 let s = t.score.clone().unwrap();
                 assert!(s.points == 97 && s.note.contains("1 wet cat!"), "{s:?}");
             }
+        }
+    }
+    #[test]
+    fn a_free_kick_has_to_bend_and_be_quick() {
+        use crate::fb::MemSurface;
+        use crate::kick::End;
+        let at = |l: &[P], ms: u64, now: u64| -> Vec<Sample> {
+            let l = resample(l, 80);
+            l.iter().enumerate().map(|(i, p)| Sample { at: *p, pressure: 1, ms: now + ms * i as u64 / 79 }).collect()
+        };
+        for seed in 1..40 {
+            let level = Level::ALL[seed % 3];
+            let mut t = Turn::new(Mini::Kick, level, Hand::Right, &mut Rng::new(seed as u64 * 7919));
+            t.shown(0);
+            let mut live = MemSurface::new();
+            t.draw(&mut live, &Text::default());
+            let ideal = t.ideal();
+            let (mut now, mut ends) = (100, vec![]);
+            for (k, l) in ideal.iter().enumerate() {
+                let (a, b) = (l[0], l[l.len() - 1]);
+                assert_eq!(t.stroke(at(&l[..30], 300, now)), Step::Again);
+                let l = match k { 0 => at(&[a, b], 400, now), 1 => at(l, 6000, now), _ => at(l, 700, now) };
+                // In one go or in bits, the same is left on the page.
+                if seed < 4 {
+                    let mut once = MemSurface::new();
+                    t.draw(&mut once, &Text::default());
+                    assert!(once.pixels == live.pixels, "{seed} {k}");
+                    t.ink(&mut once, &l, 0);
+                    let mut shown = 0;
+                    for to in (1..=l.len()).step_by(3).chain([l.len()]) {
+                        let before = live.pixels.clone();
+                        let r = t.ink(&mut live, &l[..to], shown);
+                        shown = to - 1;
+                        for (i, _) in before.iter().zip(&live.pixels).enumerate().filter(|(_, (a, b))| a != b) {
+                            assert!(r.unwrap().has((i % SCREEN_W as usize) as i32, (i / SCREEN_W as usize) as i32));
+                        }
+                    }
+                    assert!(once.pixels == live.pixels, "{seed} {k}");
+                }
+                now = l[l.len() - 1].ms;
+                let step = t.stroke(l.clone());
+                ends.push(t.shots[k].end);
+                assert_eq!(step, if k == KICKS - 1 { Step::Over } else { Step::More });
+                if step == Step::More {
+                    // Too soon for another.
+                    assert_eq!(t.stroke(at(&ideal[k + 1], 500, now + 300)), Step::More);
+                    assert!(t.shots.len() == k + 1 && t.change(&mut live, now + 300, false).is_none());
+                    now += 1400;
+                    assert!(t.change(&mut live, now, false).is_some() && t.kick == k + 1);
+                }
+            }
+            assert!(ends == [End::Wall, End::Saved, End::Goal, End::Goal, End::Goal], "{seed} {ends:?}");
+            let s = t.score.unwrap();
+            assert!((60..72).contains(&s.points) && s.note.starts_with("3 goals"), "{s:?}");
         }
     }
     #[test]
