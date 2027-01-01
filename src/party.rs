@@ -104,6 +104,8 @@ const GO: Rect = Rect::new(352, 1650, 700, 150);
 const NEXT: Rect = Rect::new(SCREEN_W - 490, 1700, 400, 130);
 const STOP: Rect = Rect::new(SCREEN_W - 190, 40, 130, 80);
 /// The points while they are counted up.
+/// What to do, or how it is going.
+const HINT: Rect = Rect::new(90, 1540, SCREEN_W - 180, 96);
 const COUNT: Rect = Rect::new(90, 1510, 1224, 130);
 
 fn vote_tile(i: usize, n: usize) -> Rect {
@@ -229,7 +231,7 @@ impl Party {
         let (mini, at) = (self.mini(), self.order[self.at]);
         let p = &self.seats[at].player;
         // The same page for everyone, unless seeing it before would help.
-        let seed = self.seed + if mini.secret() { at as u64 * 7907 } else { 0 };
+        let seed = self.seed + if mini.own_page() { at as u64 * 7907 } else { 0 };
         let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut turn = Turn::new(mini, p.level, p.hand, &mut Rng::new(seed));
         if let Some(i) = p.piece.filter(|_| mini != Mini::Maze) {
@@ -467,7 +469,7 @@ impl Party {
             Stage::Play => {
                 let t = self.turn()?;
                 // Something to look at stays from when it can be seen.
-                t.look_ms().or_else(|| t.left(now).map(|l| l.clamp(50, 1000)))
+                t.look_ms().or_else(|| t.left(now).map(|l| l.min(t.next_change(now).unwrap_or(1000)).clamp(30, 1000)))
             }
             Stage::Scored if self.mini() != Mini::Blind && self.count < self.seat().points => Some(90),
             Stage::Board if self.seats.iter().any(|s| s.shown < s.coins) => Some(if self.count == 0 { 700 } else { 260 }),
@@ -495,6 +497,14 @@ impl Party {
                     }
                     self.turn_over();
                     return Act::Part;
+                }
+                if let Some((r, said)) = t.change(s, now, busy) {
+                    if !said {
+                        return Act::Ink(r);
+                    }
+                    s.fill(HINT, WHITE);
+                    ui.text.draw(s, HINT.x, HINT.y + 70, t.hint(), ui.text.fit(t.hint(), 72.0, 1224), BLACK);
+                    return Act::Ink(r.with(HINT));
                 }
                 self.draw_clock(s, now);
                 Act::Ink(CLOCK)
@@ -555,6 +565,10 @@ impl Party {
     /// A perfect go at the page on show, and the way on: for tests and previews.
     pub fn ideal(&self) -> Vec<Vec<(f32, f32)>> {
         self.turn().map_or(Vec::new(), Turn::ideal)
+    }
+    /// When to begin a stroke of the `ideal`, if that matters.
+    pub fn cue(&self, i: usize) -> Option<u64> {
+        self.turn()?.cue(i)
     }
     pub fn press(&self, at: (f32, f32)) -> i32 {
         self.turn().map_or(1, |t| t.press(at))
@@ -693,11 +707,11 @@ impl Party {
                 turn.draw(s, text);
                 if self.stage == Stage::Play {
                     self.draw_clock(s, now);
-                    if self.turn().is_some_and(|t| t.left(now).is_none() && t.drawing()) && matches!(self.mini(), Mini::Mirror | Mini::Flash | Mini::Snail | Mini::Blind | Mini::Munch) {
+                    if self.turn().is_some_and(|t| t.left(now).is_none() && t.drawing()) && matches!(self.mini(), Mini::Mirror | Mini::Flash | Mini::Snail | Mini::Blind | Mini::Munch | Mini::Hose) {
                         s.fill(CLOCK, BLACK); // full until the page is on view
                     }
                     if self.mini() != Mini::Blind {
-                        text.draw(s, 90, 1610, turn.hint(), text.fit(turn.hint(), 72.0, 1224), BLACK);
+                        text.draw(s, HINT.x, HINT.y + 70, turn.hint(), text.fit(turn.hint(), 72.0, 1224), BLACK);
                     }
                     return;
                 }

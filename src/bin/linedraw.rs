@@ -352,6 +352,9 @@ fn run() -> io::Result<&'static str> {
                 let then = show(&mut fb, &a, act, now())?;
                 if then.is_some() {
                     wake_at = None;
+                } else if a.drawing() {
+                    // The stroke may have set something going.
+                    wake_at = a.wake(now()).map(|ms| Instant::now() + Duration::from_millis(ms));
                 }
                 next = then.or(next);
             }

@@ -89,7 +89,9 @@ fn main() {
                 if turns == 0 { out(&p, "play"); }
                 turns += 1;
                 let shake = rng.between(5.0, 40.0);
-                for l in p.ideal() {
+                for (k, l) in p.ideal().into_iter().enumerate() {
+                    now = now.max(p.cue(k).unwrap_or(0));
+                    p.tick(&mut s, &ui, now, false);
                     let m = l.len();
                     let (a, b) = (rng.between(0.02, 0.05), rng.between(-1.0, 1.0));
                     // An even pace in distance, more or less.

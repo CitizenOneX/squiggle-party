@@ -393,6 +393,72 @@ pub fn draw_road<S: Surface>(s: &mut S, road: &[P], half: f32) {
     }
 }
 
+// ---- Flowers to water
+
+/// Where the water comes out.
+pub const NOZZLE: P = (702.0, 1225.0);
+pub const POT: (i32, i32) = (240, 222);
+
+pub struct Pot {
+    pub at: P,
+    /// When it comes up, from the start of the turn (ms).
+    pub from: u64,
+}
+
+impl Pot {
+    pub fn room(&self) -> Rect {
+        Rect::new(self.at.0 as i32 - POT.0 / 2, self.at.1 as i32 - POT.1 / 2, POT.0, POT.1)
+    }
+}
+
+/// `n` pots, none where another has been, the last gone when `limit` is over.
+pub fn pots(n: usize, stay: u64, limit: u64, rng: &mut Rng) -> Vec<Pot> {
+    let mut room: Vec<P> = (0..25).map(|i| (212.0 + 245.0 * (i % 5) as f32, 345.0 + 225.0 * (i / 5) as f32))
+        .filter(|p| dist(*p, NOZZLE) > 240.0 && (p.1 < 1200.0 || (p.0 - NOZZLE.0).abs() > 400.0)).collect();
+    rng.shuffle(&mut room);
+    let gap = (limit - stay - 700) / (n as u64 - 1);
+    room.into_iter().take(n).enumerate().map(|(i, at)| Pot { at, from: 600 + gap * i as u64 }).collect()
+}
+
+/// Flowers in a pot: in bloom, or hanging their heads.
+pub fn flowers(happy: bool) -> String {
+    let mut art = String::new();
+    if happy {
+        art += "s3.5 M46 60 C44 46 36 40 26 28 M50 60 V24 M54 60 C56 48 64 42 75 32\n";
+        for (x, y) in [(25.0, 24.0), (50.0, 15.0), (76.0, 28.0)] {
+            for i in 0..5 {
+                let (sin, cos) = ((i as f32 - 1.25) / 5.0 * TAU).sin_cos();
+                art += &format!("o3 E {} {} 6.5 6.5\n", x + 8.5 * cos, y + 8.5 * sin);
+            }
+            art += &format!("k E {x} {y} 5.5 5.5\n");
+        }
+    } else {
+        art += "s3.5 M46 60 C44 34 24 30 20 50 M50 60 C48 30 62 24 64 42 M54 60 C58 40 76 38 80 54\n";
+        for (x, y) in [(19.0, 55.0), (65.0, 47.0), (81.0, 59.0)] {
+            art += &format!("k M{} {y} C{} {} {} {} {} {y} L{} {} L{x} {} L{} {} Z\n", x - 7.0, x - 7.0, y - 10.0, x + 7.0, y - 10.0, x + 7.0, x + 5.0, y + 7.0, y + 2.0, x - 5.0, y + 7.0);
+        }
+    }
+    art + "o4 M31 68 L69 68 L65 97 L35 97 Z\no4 M26 58 L74 58 L74 69 L26 69 Z"
+}
+
+pub fn draw_hose<S: Surface>(s: &mut S) {
+    let coil: Vec<P> = (0..=150).map(|i| i as f32 / 150.0).map(|t| {
+        let (sin, cos) = (t * 2.75 * TAU + 0.5 * TAU).sin_cos();
+        (560.0 + cos * (28.0 + 122.0 * t), 1402.0 + sin * (10.0 + 48.0 * t))
+    }).collect();
+    let mut tube = coil;
+    let end = tube[tube.len() - 1];
+    tube.extend(lines(&format!("M{} {} C{} {} 700 1440 702 1320", end.0, end.1, end.0 + 60.0, end.1 - 4.0)).remove(0));
+    thick(s, &tube, 20.0, BLACK);
+    thick(s, &tube, 11.0, WHITE);
+    let (x, y) = NOZZLE;
+    fill(s, &[vec![(x - 26.0, y + 104.0), (x + 26.0, y + 104.0), (x + 17.0, y + 40.0), (x - 17.0, y + 40.0)]], BLACK);
+    fill(s, &[vec![(x - 30.0, y + 42.0), (x + 30.0, y + 42.0), (x + 30.0, y + 26.0), (x - 30.0, y + 26.0)]], BLACK);
+    for d in [-20.0, 0.0, 20.0] {
+        ball(s, (x + d, y + 14.0 - if d == 0.0 { 6.0 } else { 0.0 }), 4.0, BLACK);
+    }
+}
+
 // ---- Snakes
 
 const THIN: f32 = 12.0;
