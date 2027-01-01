@@ -44,7 +44,7 @@ And two more:
 
 | <img src="docs/img/hose.png" width="280" alt="Flowers in pots, some watered from a hose"> | <img src="docs/img/blind.png" width="280" alt="Five houses drawn with eyes shut, to vote on"> |
 |:-:|:-:|
-| **Thirsty Flowers**<br>Flowers pop up and soon go again. Water them with a straight line from the hose. Invented and sketched by one of the players. | **Eyes Shut!**<br>For three or more: everybody draws the same thing without looking, and then everybody votes. |
+| **Thirsty Flowers**<br>Flowers pop up and soon go again. Water them with a straight line from the hose, past the sleeping cats. Invented and sketched by one of the players. | **Eyes Shut!**<br>For three or more: everybody draws the same thing without looking, and then everybody votes. |
 
 ## How drawings are scored
 

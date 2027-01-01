@@ -403,11 +403,14 @@ pub struct Pot {
     pub at: P,
     /// When it comes up, from the start of the turn (ms).
     pub from: u64,
+    /// The cats that come and sleep beside the way to it, for as long as it is thirsty.
+    pub cats: Vec<P>,
 }
 
 impl Pot {
     pub fn room(&self) -> Rect {
-        Rect::new(self.at.0 as i32 - POT.0 / 2, self.at.1 as i32 - POT.1 / 2, POT.0, POT.1)
+        let pot = Rect::new(self.at.0 as i32 - POT.0 / 2, self.at.1 as i32 - POT.1 / 2, POT.0, POT.1);
+        self.cats.iter().map(|c| Rect::new(c.0 as i32 - 74, c.1 as i32 - 74, 148, 148)).fold(pot, Rect::with)
     }
 }
 
@@ -417,8 +420,70 @@ pub fn pots(n: usize, stay: u64, limit: u64, rng: &mut Rng) -> Vec<Pot> {
         .filter(|p| dist(*p, NOZZLE) > 240.0 && (p.1 < 1200.0 || (p.0 - NOZZLE.0).abs() > 400.0)).collect();
     rng.shuffle(&mut room);
     let gap = (limit - stay - 700) / (n as u64 - 1);
-    room.into_iter().take(n).enumerate().map(|(i, at)| Pot { at, from: 600 + gap * i as u64 }).collect()
+    room.into_iter().take(n).enumerate().map(|(i, at)| Pot { at, from: 600 + gap * i as u64, cats: vec![] }).collect()
 }
+
+/// How near a cat's middle the water may come before it gets wet.
+pub const CAT: f32 = 54.0;
+
+/// Lets cats lie down on both sides of the way to each pot, with a gap of
+/// twice `room` between them. Where there is no space for two there is one,
+/// or none. Never in the way of another pot that is up at the same time.
+/// Returns how many cats there are.
+pub fn cats(pots: &mut [Pot], stay: u64, room: f32, rng: &mut Rng) -> usize {
+    let off = |c: P, to: P| {
+        let (d, e) = ((to.0 - NOZZLE.0, to.1 - NOZZLE.1), (c.0 - NOZZLE.0, c.1 - NOZZLE.1));
+        let t = ((d.0 * e.0 + d.1 * e.1) / (d.0 * d.0 + d.1 * d.1)).clamp(0.0, 1.0);
+        (e.0 - d.0 * t).hypot(e.1 - d.1 * t)
+    };
+    for i in 0..pots.len() {
+        let (at, from) = (pots[i].at, pots[i].from);
+        let long = dist(at, NOZZLE);
+        let side = ((at.1 - NOZZLE.1) / long * (CAT + room), (NOZZLE.0 - at.0) / long * (CAT + room));
+        let fits = |c: &P| {
+            (90.0..1314.0).contains(&c.0) && (300.0..1190.0).contains(&c.1) && dist(*c, NOZZLE) > 165.0
+                && pots.iter().enumerate().filter(|(_, p)| p.from < from + stay).all(|(j, p)| {
+                    ((c.0 - p.at.0).abs() > 155.0 || (c.1 - p.at.1).abs() > 145.0)
+                        && (j == i || p.from + stay <= from || off(*c, p.at) > CAT + room && p.cats.iter().all(|d| dist(*c, *d) > 135.0))
+                })
+        };
+        let mut best = Vec::new();
+        for _ in 0..30 {
+            let t = rng.between(0.35, 0.85);
+            let mid = (NOZZLE.0 + (at.0 - NOZZLE.0) * t, NOZZLE.1 + (at.1 - NOZZLE.1) * t);
+            let two: Vec<P> = [(mid.0 + side.0, mid.1 + side.1), (mid.0 - side.0, mid.1 - side.1)].into_iter().filter(fits).collect();
+            if two.len() > best.len() {
+                best = two;
+            }
+        }
+        pots[i].cats = best;
+    }
+    pots.iter().map(|p| p.cats.len()).sum()
+}
+
+/// A cat curled up asleep, and one that has just got wet.
+pub const CATS: [&str; 2] = [
+    "k E 52 58 46 34
+     k M8 50 L10 22 L26 34 L40 32 L54 20 L56 50 Z
+     k E 32 52 26 21
+     s3 M78 15 H88 L78 26 H88 M92 2 H99 L92 10 H99
+     w M17 50 C19 56 25 56 27 50 L25 49 C23 52 21 52 19 49 Z
+     w M37 50 C39 56 45 56 47 50 L45 49 C43 52 41 52 39 49 Z
+     w M29 58 L35 58 L32 62 Z
+     w M40 84 C60 86 80 78 86 60 L82 58 C76 74 60 80 42 79 Z",
+    "k M24 96 C20 60 30 50 50 50 C70 50 80 60 76 96 Z
+     k M22 12 L36 22 L64 22 L78 12 L80 44 C78 62 22 62 20 44 Z
+     s7 M74 90 C96 88 96 66 88 54
+     w E 38 36 7 8
+     w E 62 36 7 8
+     k E 38 37 2.5 3.5
+     k E 62 37 2.5 3.5
+     w E 50 51 6 5
+     s3 M18 40 L2 36 M18 47 L2 50 M82 40 L98 36 M82 47 L98 50
+     k M8 2 C2 12 6 17 9 17 C13 17 15 12 8 2 Z
+     k M50 -4 C44 6 48 11 51 11 C55 11 57 6 50 -4 Z
+     k M92 2 C86 12 90 17 93 17 C97 17 99 12 92 2 Z",
+];
 
 /// Flowers in a pot: in bloom, or hanging their heads.
 pub fn flowers(happy: bool) -> String {
