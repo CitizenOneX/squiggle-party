@@ -31,6 +31,35 @@ pub struct Result {
     pub mm_per_s: f32,
 }
 
+impl Result {
+    /// One star for any finished line, three for a clean one.
+    pub fn stars(&self) -> usize {
+        if self.aim >= CLEAN && self.straight >= CLEAN {
+            3
+        } else if self.aim + self.straight >= 120.0 {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// What went well, to say before what to work on.
+    pub fn praise(&self, before: Option<&Result>) -> &'static str {
+        match (self.stars(), before) {
+            (3, _) => "Lovely line!",
+            (_, Some(b)) if self.straight >= b.straight + 5.0 => "Straighter than last time!",
+            (_, Some(b)) if self.aim >= b.aim + 5.0 => "Closer to the dots than last time!",
+            _ if self.aim >= CLEAN => "Great aim!",
+            _ if self.straight >= CLEAN => "Nice and straight!",
+            (2, _) => "Good line!",
+            _ => "Good start!",
+        }
+    }
+}
+
+/// Both scores at or above this make a clean line.
+const CLEAN: f32 = 85.0;
+
 fn dist(a: P, b: P) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -90,18 +119,18 @@ pub fn score(stroke: &[Sample], from: P, to: P) -> Option<Result> {
 
     let side = (normal.0 * k.signum(), normal.1 * k.signum());
     let way = if side.1.abs() >= side.0.abs() { if side.1 > 0.0 { "down" } else { "up" } } else if side.0 > 0.0 { "right" } else { "left" };
-    let note = if aim >= 85.0 && straight >= 85.0 {
-        "Clean line.".to_string()
+    let note = if aim >= CLEAN && straight >= CLEAN {
+        "Straight, and right on the dots.".to_string()
     } else if straight <= aim {
-        if k.abs() * 0.73 >= wobble { format!("It bows {way} by {:.1} mm.", k.abs()) } else { "Wobbly. Try one quicker sweep from the arm.".to_string() }
+        if k.abs() * 0.73 >= wobble { format!("It bows {way} by {:.1} mm.", k.abs()) } else { "A bit wobbly: try one quicker sweep from the arm.".to_string() }
     } else if over >= 1.5 && end >= start {
-        format!("{over:.0} mm too long.")
+        format!("It runs {over:.0} mm past the dot.")
     } else if over <= -1.5 && end >= start {
-        format!("{:.0} mm too short.", -over)
+        format!("It stops {:.0} mm before the dot.", -over)
     } else if start > end {
-        format!("Started {start:.0} mm off the dot.")
+        format!("It starts {start:.0} mm from the dot.")
     } else {
-        format!("Ended {end:.0} mm to the side of the dot.")
+        format!("It ends {end:.0} mm to the side of the dot.")
     };
     let secs = (stroke[stroke.len() - 1].ms.saturating_sub(stroke[0].ms) as f32 / 1000.0).max(0.001);
     Some(Result { aim, straight, note, start, end, over, bow: k, wobble, mm_per_s: chord / PX_PER_MM / secs })
@@ -125,7 +154,7 @@ mod tests {
         for s in [stroke(line), stroke(|t| line(1.0 - t))] {
             let r = score(&s, A, B).unwrap();
             assert!(r.aim > 99.9 && r.straight > 99.9, "{r:?}");
-            assert_eq!(r.note, "Clean line.");
+            assert!(r.stars() == 3 && r.praise(None) == "Lovely line!");
         }
     }
     #[test]
@@ -143,7 +172,7 @@ mod tests {
     #[test]
     fn wobble_is_not_bow() {
         let r = score(&stroke(|t| (line(t).0, 800.0 + 20.0 * (t * 40.0).sin())), A, B).unwrap();
-        assert!(r.wobble > r.bow.abs() && r.note.starts_with("Wobbly"), "{r:?}");
+        assert!(r.wobble > r.bow.abs() && r.note.starts_with("A bit wobbly"), "{r:?}");
     }
     #[test]
     fn a_straight_line_that_misses_keeps_its_straightness() {

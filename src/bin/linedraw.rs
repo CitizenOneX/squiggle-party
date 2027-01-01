@@ -2,10 +2,10 @@
 //! to the screen. Start it with tools/launch, which puts the tablet's own
 //! interface away and brings it back afterwards.
 
-use linedraw::chord::DoublePress;
+use linedraw::chord::Hold;
 use linedraw::device::*;
 use linedraw::fb::*;
-use linedraw::game::{ink, Game, Tap};
+use linedraw::game::{ink, Game, Hand, Tap};
 use linedraw::score::Sample;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Every scored stroke is added here, to tune the scoring from real lines.
 const STROKES: &str = "/home/root/linedraw/strokes.jsonl";
+/// "left" or "right", once the player has said.
+const HAND: &str = "/home/root/linedraw/hand";
 /// Left alone this long, the game ends, so the tablet can sleep again.
 const IDLE: Duration = Duration::from_secs(600);
 /// A finger counts only this long after the pen was last near the screen:
@@ -82,10 +84,15 @@ fn run() -> io::Result<&'static str> {
     let began = Instant::now();
     let now = || began.elapsed().as_millis() as u64;
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-    let mut g = Game::new(seed);
+    let hand = match std::fs::read_to_string(HAND).unwrap_or_default().trim() {
+        "left" => Some(Hand::Left),
+        "right" => Some(Hand::Right),
+        _ => None,
+    };
+    let mut g = Game::new(seed, hand);
     show(&mut fb, &g, UpdateMode::Full)?;
 
-    let mut chord = DoublePress::default();
+    let mut hold = Hold::default();
     let (mut raw, mut pressure, mut tip) = ((0, 0), 0, false);
     let mut pen_near = false;
     let mut pen_seen: Option<Instant> = None;
@@ -94,7 +101,13 @@ fn run() -> io::Result<&'static str> {
     let (mut slot, mut finger, mut finger_ok) = (0, (0, 0), false);
     loop {
         let mut fds = [&pen, &touch, &keys].map(|f| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, IDLE.as_millis() as i32) };
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, if hold.timing() { 50 } else { IDLE.as_millis() as i32 }) };
+        if hold.done(now()) {
+            return Ok("buttons");
+        }
+        if n == 0 && hold.timing() {
+            continue;
+        }
         if n == 0 {
             return Ok("left alone");
         }
@@ -107,8 +120,8 @@ fn run() -> io::Result<&'static str> {
         let mut tapped: Option<(i32, i32)> = None;
         if fds[2].revents != 0 {
             for (kind, code, value) in events(&mut keys) {
-                if kind == EV_KEY && value != 2 && (code == LEFT || code == RIGHT) && chord.key(code == LEFT, value == 1, now()) {
-                    return Ok("buttons");
+                if kind == EV_KEY && value != 2 && (code == LEFT || code == RIGHT) {
+                    hold.key(code == LEFT, value == 1, now());
                 }
             }
         }
@@ -179,11 +192,18 @@ fn run() -> io::Result<&'static str> {
             }
         }
         if let Some((x, y)) = tapped {
+            let hand = g.hand;
             match g.tap(x, y) {
                 Tap::Quit => return Ok("quit"),
                 // A full refresh clears what fast ink leaves behind.
                 Tap::Redraw => show(&mut fb, &g, UpdateMode::Full)?,
                 Tap::Nothing => {}
+            }
+            if g.hand != hand {
+                let name = if g.hand == Some(Hand::Left) { "left\n" } else { "right\n" };
+                if let Err(e) = std::fs::write(HAND, name) {
+                    eprintln!("linedraw: {HAND}: {e}");
+                }
             }
         }
     }

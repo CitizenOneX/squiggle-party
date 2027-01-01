@@ -17,14 +17,16 @@ fn save(g: &Game, path: String) {
 
 fn main() {
     let dir = std::env::args().nth(1).expect("a folder for the pictures");
-    let mut g = Game::new(20270101);
+    let mut g = Game::new(20270101, None);
+    save(&g, format!("{dir}/0-hand.png"));
+    g.tap(200, 1760);
     save(&g, format!("{dir}/1-start.png"));
     for i in 0..ROUNDS {
         let (a, b) = (g.rounds[i].from, g.rounds[i].to);
         let n = 150;
         let stroke = (0..=n).map(|j| {
             let t = j as f32 / n as f32;
-            let off = [30.0, -12.0, 6.0][i % 3] * 4.0 * t * (1.0 - t) + [1.0, 5.0][i % 2] * (t * 37.0).sin();
+            let off = [20.0, -12.0, 3.0][i % 3] * 4.0 * t * (1.0 - t) + [1.0, 5.0][i % 2] * (t * 37.0).sin();
             let u = t * 1.03;
             let len = (b.0 - a.0).hypot(b.1 - a.1);
             let at = (a.0 + (b.0 - a.0) * u - (b.1 - a.1) / len * off, a.1 + (b.1 - a.1) * u + (b.0 - a.0) / len * off);

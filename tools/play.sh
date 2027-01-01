@@ -23,4 +23,4 @@ for f in "$BIN" tools/launch tools/restore; do
     $T "mkdir -p $D && cat > $D/$n.new && chmod 755 $D/$n.new && mv $D/$n.new $D/$n" < "$f"
 done
 echo "copied to the tablet"
-[ "${1:-}" = --copy ] || { $T $D/launch && echo "started: Quit on the screen, or Left+Right pressed together twice, ends it"; }
+[ "${1:-}" = --copy ] || { $T $D/launch && echo "started: Quit on the screen, or Left+Right held for 2 seconds, ends it"; }
