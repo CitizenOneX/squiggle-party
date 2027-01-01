@@ -5,6 +5,7 @@ use crate::art::{ball, fill, lines, picture, thick};
 use crate::device::SCREEN_W;
 use crate::fb::{MemSurface, Rect, Surface, BLACK};
 use crate::score::{dist, resample, Sample, P};
+use crate::text::Text;
 
 pub struct Picture {
     /// What is drawn in any case. In percent of the width, as all of these.
@@ -263,6 +264,12 @@ impl Page {
         }
     }
 
+    /// How big a dab of this pen is, to see before the first one.
+    pub fn sample<S: Surface>(&self, s: &mut S, text: &Text) {
+        text.draw(s, 90, 1785, "Your pen:", 60.0, BLACK);
+        ball(s, (90.0 + text.width("Your pen:", 60.0) as f32 + 60.0, 1766.0), self.r, BLACK);
+    }
+
     /// The surprise on the parts that are coloured in.
     pub fn treat<S: Surface>(&self, s: &mut S, done: &Done) {
         for (t, _) in PICTURES[self.which].treat.iter().zip(&done.parts).filter(|(_, d)| **d >= FULL) {
@@ -372,4 +379,4 @@ mod tests {
 
 /// Half the width of the pen, and how far over the edge does no harm, for
 /// each level: a fat pen is quick, and a forgiving edge makes up for it.
-pub const PENS: [(f32, f32); 3] = [(36.0, 20.0), (33.0, 15.0), (30.0, 11.0)];
+pub const PENS: [(f32, f32); 3] = [(27.0, 18.0), (24.0, 14.0), (21.0, 10.0)];
