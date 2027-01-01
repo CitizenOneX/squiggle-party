@@ -163,9 +163,9 @@ fn stars<S: Surface>(s: &mut S, cx: i32, cy: i32, r: i32, n: usize) {
 }
 
 /// One end of a line: a target to land in, or at the small size a point.
-fn dot<S: Surface>(s: &mut S, c: P, level: Level) {
-    let r = level.radius();
-    if level == Level::Small {
+fn dot<S: Surface>(s: &mut S, c: P, exercise: Exercise, level: Level) {
+    let r = level.radius(exercise);
+    if r < 10 {
         return disc(s, c, r, BLACK);
     }
     // A ring, so that the ink inside it stays visible.
@@ -252,7 +252,7 @@ impl Game {
             Some(result) => {
                 r.tries += 1;
                 r.first.get_or_insert_with(|| result.clone());
-                if r.best.as_ref().is_none_or(|(_, b)| result.straight + result.aim > b.straight + b.aim) {
+                if r.best.as_ref().is_none_or(|(_, b)| (result.stars(), result.straight + result.aim) > (b.stars(), b.straight + b.aim)) {
                     r.best = Some((stroke.clone(), result.clone()));
                 }
                 r.done = Some((stroke, result));
@@ -357,8 +357,8 @@ impl Game {
                 self.text.draw(s, r.x + 60, r.y + r.h / 2 + 22, l.name(), 72.0, BLACK);
                 let (y, x0, x1) = ((r.y + r.h / 2) as f32, 760.0, 1180.0);
                 line(s, (x0, y), (x1, y), PEN_W, BLACK, 0);
-                dot(s, (x0, y), *l);
-                dot(s, (x1, y), *l);
+                dot(s, (x0, y), exercise, *l);
+                dot(s, (x1, y), exercise, *l);
             }
             return;
         };
@@ -370,18 +370,20 @@ impl Game {
             }
             // The true line goes on top, in grey, so that both stay visible.
             line(s, r.from, r.to, 3, grey16(9), 0);
-            self.text.draw(s, 90, 1590, if r.tries >= 4 && result.stars() < 3 { "Good practice! Ready for the next one?" } else { result.praise(r.before.as_ref()) }, 72.0, BLACK);
-            self.text.draw(s, 90, 1665, &result.note, 54.0, BLACK);
+            let praise = if r.tries >= 4 && result.stars() < 3 { "Good practice! Ready for the next one?" } else { result.praise(r.before.as_ref()) };
+            // Beside the stars, so with less room.
+            self.text.draw(s, 90, 1590, praise, self.text.fit(praise, 72.0, 920), BLACK);
+            self.text.draw(s, 90, 1665, &result.note, self.text.fit(&result.note, 54.0, 920), BLACK);
             stars(s, 1210, 1585, 48, result.stars());
             self.button(s, AGAIN, "Try again");
             self.button(s, NEXT, if self.at + 1 == ROUNDS { "Results" } else { "Next" });
         } else {
-            self.text.draw(s, 90, 1665, self.hint, 54.0, BLACK);
+            self.text.draw(s, 90, 1665, self.hint, self.text.fit(self.hint, 54.0, SCREEN_W - 180), BLACK);
         }
         // A ghost line's dots are gone while it is being drawn.
         let hidden = exercise == Exercise::Ghost && self.drawing();
         for p in [r.from, r.to].into_iter().filter(|_| !hidden) {
-            dot(s, p, level);
+            dot(s, p, exercise, level);
         }
     }
 
@@ -398,7 +400,7 @@ impl Game {
         let best = by.iter().copied().fold((f32::MIN, 0), |a, b| if b.0 > a.0 { b } else { a });
         let worst = by.iter().copied().fold((f32::MAX, 0), |a, b| if b.0 < a.0 { b } else { a });
         if best.0 - worst.0 >= 10.0 {
-            out.push(format!("Your straightest lines go {}. To practise: {}.", DIRECTIONS[best.1], DIRECTIONS[worst.1]));
+            out.push(format!("Straightest: {}. To practise: {}.", DIRECTIONS[best.1], DIRECTIONS[worst.1]));
         } else {
             out.push("Just as straight in every direction!".to_string());
         }
@@ -427,7 +429,7 @@ impl Game {
             first.truncate(3); // the room on the page
             return first;
         }
-        let dot = self.level.map_or(0.0, |l| l.radius() as f32 / crate::device::PX_PER_MM);
+        let dot = self.level.map_or(0.0, |l| l.radius(Exercise::Dots) as f32 / crate::device::PX_PER_MM);
         let over = mean(done.iter().map(|(_, r)| r.over).collect());
         if over.abs() >= dot + 1.0 {
             out.push(format!("Your lines tend to {} by {:.0} mm.", if over > 0.0 { "run past the dot" } else { "stop short" }, over.abs() - dot));
@@ -443,13 +445,13 @@ impl Game {
         let clean = self.rounds.iter().filter(|r| r.first.as_ref().is_some_and(|f| f.stars() == 3)).count();
         self.text.draw(s, 90, 310, &format!("Three stars first time: {clean} of {ROUNDS}"), 64.0, BLACK);
         for (i, line) in self.advice().iter().enumerate() {
-            self.text.draw(s, 90, 390 + 65 * i as i32, line, 54.0, BLACK);
+            self.text.draw(s, 90, 390 + 65 * i as i32, line, self.text.fit(line, 54.0, SCREEN_W - 180), BLACK);
         }
         let (w, h) = (408, 285);
         for (i, (r, (stroke, result))) in done.iter().enumerate() {
             let (x, y) = (90 + (i as i32 % 3) * w, 560 + (i as i32 / 3) * h);
             // Each line on the same scale, centred in its cell.
-            let k = 0.2;
+            let k = 0.17;
             let mid = ((r.from.0 + r.to.0) / 2.0, (r.from.1 + r.to.1) / 2.0);
             let to = |p: P| (x as f32 + w as f32 / 2.0 + (p.0 - mid.0) * k, y as f32 + 110.0 + (p.1 - mid.1) * k);
             line(s, to(r.from), to(r.to), 3, grey16(10), 0);
@@ -551,6 +553,18 @@ mod tests {
         g.looking = false;
         g.tap(NEXT.x + 5, NEXT.y + 5);
         assert!(g.at == 0 && g.look_ms().is_some());
+    }
+    #[test]
+    fn the_longest_advice_fits_without_shrinking() {
+        let t = Text::default();
+        for a in DIRECTIONS {
+            for b in DIRECTIONS {
+                let line = format!("Straightest: {a}. To practise: {b}.");
+                assert_eq!(t.fit(&line, 54.0, SCREEN_W - 180), 54.0, "{line}");
+            }
+        }
+        let long = "far too long ".repeat(6);
+        assert!(t.width(&long, t.fit(&long, 54.0, 900)) <= 900);
     }
     #[test]
     fn a_habit_is_named() {

@@ -35,6 +35,15 @@ impl Text {
         }
     }
 
+    /// `px`, or as much smaller as it takes for `text` to be at most `room` wide.
+    pub fn fit(&self, text: &str, px: f32, room: i32) -> f32 {
+        let mut px = px;
+        while px > 20.0 && self.width(text, px) > room {
+            px -= 1.0;
+        }
+        px
+    }
+
     pub fn centred<S: Surface>(&self, s: &mut S, cx: i32, y: i32, text: &str, px: f32, colour: u16) {
         self.draw(s, cx - self.width(text, px) / 2, y, text, px, colour);
     }

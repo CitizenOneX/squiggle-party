@@ -15,9 +15,10 @@ and how close it starts and ends to the dots. A line can be tried again; the
 best try counts. The last screen also says how many lines got three stars at
 the first try, and names habits seen in those first tries.
 
-There are three levels: **big**, **medium** and **small** dots. Landing
-anywhere inside a dot is perfect aim; bigger dots also come with shorter
-lines and ask less straightness for three stars.
+There are three levels: **big**, **medium** and **small** dots. Three
+stars need both ends in the dots, a straight line and no visible wobble;
+bigger dots also come with shorter lines and ask less straightness. The dots
+of ghost lines are larger at the two harder levels.
 
 The game asks once which hand you draw with. It opens with the slant that
 suits that hand and leaves the awkward one for later. The hand can be changed

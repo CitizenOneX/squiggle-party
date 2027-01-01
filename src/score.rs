@@ -33,24 +33,31 @@ pub enum Level {
 impl Level {
     pub const ALL: [Level; 3] = [Level::Big, Level::Medium, Level::Small];
 
-    /// Radius of a dot in pixels. Ending anywhere inside it is perfect aim.
-    pub fn radius(self) -> i32 {
-        match self { Level::Big => 45, Level::Medium => 20, Level::Small => 7 }
+    /// Radius of a dot in pixels. Three stars need both ends of the line in
+    /// the dots as they are drawn, so those to be remembered are larger.
+    pub fn radius(self, exercise: Exercise) -> i32 {
+        match (exercise, self) {
+            (_, Level::Big) => 45,
+            (Exercise::Dots, Level::Medium) => 20,
+            (Exercise::Dots, Level::Small) => 7,
+            (Exercise::Ghost, Level::Medium) => 36,
+            (Exercise::Ghost, Level::Small) => 27,
+        }
     }
     pub fn name(self) -> &'static str {
         match self { Level::Big => "Big dots", Level::Medium => "Medium dots", Level::Small => "Small dots" }
     }
     /// How far from the middle of a dot (mm) aim is still perfect, and
-    /// where it falls to nothing. From memory, nobody lands on a small dot.
+    /// where it falls to nothing.
     fn aim(self, exercise: Exercise) -> (f32, f32) {
-        let dot = self.radius() as f32 / PX_PER_MM;
+        let dot = self.radius(exercise) as f32 / PX_PER_MM;
         match (exercise, self) {
             (Exercise::Dots, Level::Big) => (dot, dot + 12.0),
             (Exercise::Dots, Level::Medium) => (dot, dot + 6.0),
             (Exercise::Dots, Level::Small) => (dot, dot + 2.5),
-            (Exercise::Ghost, Level::Big) => (8.0, 45.0),
-            (Exercise::Ghost, Level::Medium) => (5.0, 32.0),
-            (Exercise::Ghost, Level::Small) => (3.0, 21.0),
+            (Exercise::Ghost, Level::Big) => (dot, 45.0),
+            (Exercise::Ghost, Level::Medium) => (dot, 32.0),
+            (Exercise::Ghost, Level::Small) => (dot, 21.0),
         }
     }
     /// How long a ghost line's dots stay.
@@ -77,6 +84,8 @@ pub struct Result {
     /// 0 to 100.
     pub aim: f32,
     pub straight: f32,
+    /// Both ends are in the dots, or at least their ink touches them.
+    pub inside: bool,
     pub note: String,
     /// All in mm. `start` and `end`: distance from the dots. `over`: how far
     /// past the middle of the second dot (negative: short). `bow`: height of
@@ -96,9 +105,14 @@ pub struct Result {
 }
 
 impl Result {
+    /// A clean line: ends in the dots, straight, and no visible wobble.
+    fn clean(&self) -> bool {
+        self.inside && self.straight >= CLEAN && self.wobble <= STEADY
+    }
+
     /// One star for any finished line, three for a clean one.
     pub fn stars(&self) -> usize {
-        if self.aim >= CLEAN && self.straight >= CLEAN {
+        if self.clean() {
             3
         } else if self.aim + self.straight >= 120.0 {
             2
@@ -113,7 +127,7 @@ impl Result {
             (3, _) => "Lovely line!",
             (_, Some(b)) if self.straight >= b.straight + 5.0 => "Straighter than last time!",
             (_, Some(b)) if self.aim >= b.aim + 5.0 => "Closer than last time!",
-            _ if self.aim >= CLEAN => "Great aim!",
+            _ if self.inside => "Great aim!",
             _ if self.straight >= CLEAN => "Nice and straight!",
             (2, _) => "Good line!",
             _ => "Good start!",
@@ -121,8 +135,13 @@ impl Result {
     }
 }
 
-/// Both scores at or above this make a clean line.
+/// Straightness at or above this is good enough for three stars.
 const CLEAN: f32 = 85.0;
+/// Wobble (mm) that hardly shows. Straightness alone lets more through in a
+/// long line, as it goes by the length.
+const STEADY: f32 = 0.65;
+/// Half the thickness of the pen's line, in pixels.
+const HALF_PEN: f32 = 2.5;
 
 /// A direction on the screen in words, such as "left" or "up and left".
 pub fn way(v: P) -> String {
@@ -183,7 +202,7 @@ pub fn score(stroke: &[Sample], from: P, to: P, exercise: Exercise, level: Level
     let wobble = rms(&mut off.iter().enumerate().map(|(i, o)| o - k * arch(i)));
     let stray = rms(&mut off.iter().copied());
 
-    let dot = level.radius() as f32 / PX_PER_MM;
+    let dot = level.radius(exercise) as f32 / PX_PER_MM;
     let off_dot = |mm: f32| scale(mm, level.aim(exercise).0, level.aim(exercise).1);
     // Straightness is judged against the length: a 1 mm bow in a 3 cm line
     // is plain to see, in a 15 cm one it is hardly there.
@@ -197,11 +216,14 @@ pub fn score(stroke: &[Sample], from: P, to: P, exercise: Exercise, level: Level
     let longer = (chord - length) / PX_PER_MM;
     let turned = ((last.1 - first.1).atan2(last.0 - first.0) - along.1.atan2(along.0)).to_degrees();
     let turned = (turned + 180.0).rem_euclid(360.0) - 180.0;
-    let note = if aim >= CLEAN && straight >= CLEAN {
-        if exercise == Exercise::Ghost { "Straight, and just where it was." } else { "Straight, and right on the dots." }.to_string()
+    let reach = dot + HALF_PEN / PX_PER_MM;
+    let inside = start <= reach && end <= reach;
     // From memory, where the line went matters before how straight it is.
-    } else if straight <= aim && (exercise == Exercise::Dots || aim >= CLEAN) {
-        if k.abs() * 0.73 >= wobble { format!("It bows {} by {:.1} mm.", way(bow), k.abs()) } else { "A bit wobbly: try one quicker sweep from the arm.".to_string() }
+    let place_first = !inside && (exercise == Exercise::Ghost || straight >= CLEAN || aim < straight);
+    let note = if inside && straight >= CLEAN && wobble <= STEADY {
+        if exercise == Exercise::Ghost { "Straight, and just where it was." } else { "Straight, and right on the dots." }.to_string()
+    } else if !place_first {
+        if straight < CLEAN && k.abs() * 0.73 >= wobble { format!("It bows {} by {:.1} mm.", way(bow), k.abs()) } else { "A bit wobbly: try one quicker sweep from the arm.".to_string() }
     } else if exercise == Exercise::Ghost {
         // The biggest of the three ways to miss, by how far each moves the ends.
         let by = [moved.0.hypot(moved.1), longer.abs() / 2.0, (turned.to_radians().abs() / 2.0).sin() * length / PX_PER_MM];
@@ -225,7 +247,7 @@ pub fn score(stroke: &[Sample], from: P, to: P, exercise: Exercise, level: Level
         format!("It ends {:.0} mm to the side of the dot.", edge(end))
     };
     let secs = (stroke[stroke.len() - 1].ms.saturating_sub(stroke[0].ms) as f32 / 1000.0).max(0.001);
-    Some(Result { aim, straight, note, start, end, over, bow, wobble, moved, longer, turned, mm_per_s: chord / PX_PER_MM / secs })
+    Some(Result { aim, straight, inside, note, start, end, over, bow, wobble, moved, longer, turned, mm_per_s: chord / PX_PER_MM / secs })
 }
 
 #[cfg(test)]
@@ -295,6 +317,21 @@ mod tests {
         for r in [ghost(&tilt), ghost(&|t| tilt(1.0 - t))] {
             assert_eq!(r.note, "It is 18 degrees too steep.");
             assert!((r.turned - 18.4).abs() < 0.1, "{r:?}");
+        }
+    }
+    #[test]
+    fn three_stars_mean_what_the_screen_shows() {
+        for e in Exercise::ALL {
+            for l in Level::ALL {
+                let r = l.radius(e) as f32;
+                let miss = |px: f32| score(&stroke(|t| (200.0 + (900.0 + px) * t, 800.0)), A, B, e, l).unwrap();
+                assert_eq!(miss(r).stars(), 3);
+                // One end outside is enough to lose a star, and the tip is about that.
+                let out = miss(r + 5.0);
+                assert!(out.stars() == 2 && (out.note.contains("dot") || out.note.contains("mm too")), "{e:?} {l:?} {out:?}");
+                let shaky = score(&stroke(|t| (line(t).0, 800.0 + 9.0 * (t * 40.0).sin())), A, B, e, l).unwrap();
+                assert!(shaky.stars() == 2 && shaky.note.starts_with("A bit wobbly"), "{e:?} {l:?} {shaky:?}");
+            }
         }
     }
     #[test]

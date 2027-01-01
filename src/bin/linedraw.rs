@@ -65,8 +65,8 @@ fn keep(g: &Game) -> io::Result<()> {
     let pts: Vec<String> = stroke.iter().map(|p| format!("[{:.1},{:.1},{},{}]", p.at.0, p.at.1, p.pressure, p.ms - t0)).collect();
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let text = format!(
-        "{{\"at\":{at},\"game\":\"{exercise:?}\",\"level\":\"{level:?}\",\"try\":{},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"bow\":[{:.2},{:.2}],\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
-        r.tries, r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.bow.0, s.bow.1, s.wobble, s.over, pts.join(",")
+        "{{\"at\":{at},\"game\":\"{exercise:?}\",\"level\":\"{level:?}\",\"try\":{},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"stars\":{},\"bow\":[{:.2},{:.2}],\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
+        r.tries, r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.stars(), s.bow.0, s.bow.1, s.wobble, s.over, pts.join(",")
     );
     OpenOptions::new().create(true).append(true).open(STROKES)?.write_all(text.as_bytes())
 }
@@ -115,7 +115,12 @@ fn run() -> io::Result<&'static str> {
         if hide_at.is_some_and(|t| Instant::now() >= t) {
             hide_at = None;
             g.hide();
-            // A full refresh: a partial one could leave a trace of the dots.
+            // All black first. A plain refresh leaves a faint trace of the
+            // dots, as their pixels were dark and the rest were not; this
+            // way every pixel has just been dark.
+            fb.fill(Rect::SCREEN, BLACK);
+            let marker = fb.update(Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)?;
+            fb.wait(marker)?;
             show(&mut fb, &g, UpdateMode::Full)?;
         }
         if hold.done(now()) {
