@@ -6,6 +6,35 @@ use crate::device::PX_PER_MM;
 
 pub type P = (f32, f32);
 
+/// How big the dots are, and with that how much is asked of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Big,
+    Medium,
+    Small,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Level::Big, Level::Medium, Level::Small];
+
+    /// Radius of a dot in pixels. Ending anywhere inside it is perfect aim.
+    pub fn radius(self) -> i32 {
+        match self { Level::Big => 45, Level::Medium => 20, Level::Small => 7 }
+    }
+    pub fn name(self) -> &'static str {
+        match self { Level::Big => "Big dots", Level::Medium => "Medium dots", Level::Small => "Small dots" }
+    }
+    /// How far outside the dot (mm) aim falls to nothing.
+    fn aim_room(self) -> f32 {
+        match self { Level::Big => 12.0, Level::Medium => 6.0, Level::Small => 2.5 }
+    }
+    /// Straying, as a percentage of the length, that is still perfect, and
+    /// that scores nothing.
+    fn stray(self) -> (f32, f32) {
+        match self { Level::Big => (1.0, 12.0), Level::Medium => (0.5, 8.0), Level::Small => (0.2, 6.0) }
+    }
+}
+
 /// One pen sample: position in pixels, pressure 0-4095, time in ms.
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
@@ -21,12 +50,12 @@ pub struct Result {
     pub straight: f32,
     pub note: String,
     /// All in mm. `start` and `end`: distance from the dots. `over`: how far
-    /// past the second dot (negative: short). `bow`: height of the overall
-    /// curve. `wobble`: what is left once the curve is taken out.
+    /// past the middle of the second dot (negative: short). `bow`: height of
+    /// the overall curve, towards the side it bulges to on the screen. `wobble`: what is left once the curve is taken out.
     pub start: f32,
     pub end: f32,
     pub over: f32,
-    pub bow: f32,
+    pub bow: P,
     pub wobble: f32,
     pub mm_per_s: f32,
 }
@@ -60,6 +89,13 @@ impl Result {
 /// Both scores at or above this make a clean line.
 const CLEAN: f32 = 85.0;
 
+/// A direction on the screen in words, such as "left" or "up and left".
+pub fn way(v: P) -> String {
+    let (x, y) = (if v.0 > 0.0 { "right" } else { "left" }, if v.1 > 0.0 { "down" } else { "up" });
+    let (w, h) = (v.0.abs(), v.1.abs());
+    if w < 0.5 * h { y.into() } else if h < 0.5 * w { x.into() } else { format!("{y} and {x}") }
+}
+
 fn dist(a: P, b: P) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -88,7 +124,7 @@ fn scale(v: f32, best: f32, worst: f32) -> f32 {
 }
 
 /// None if the stroke is too short to be an attempt at the line.
-pub fn score(stroke: &[Sample], from: P, to: P) -> Option<Result> {
+pub fn score(stroke: &[Sample], from: P, to: P, level: Level) -> Option<Result> {
     let mut pts: Vec<P> = stroke.iter().map(|s| s.at).collect();
     let (first, last) = (*pts.first()?, *pts.last()?);
     if dist(first, last) < 0.4 * dist(from, to) {
@@ -112,28 +148,31 @@ pub fn score(stroke: &[Sample], from: P, to: P) -> Option<Result> {
     let wobble = rms(&mut off.iter().enumerate().map(|(i, o)| o - k * arch(i)));
     let stray = rms(&mut off.iter().copied());
 
+    let dot = level.radius() as f32 / PX_PER_MM;
+    let off_dot = |mm: f32| scale(mm, dot, dot + level.aim_room());
     // Straightness is judged against the length: a 1 mm bow in a 3 cm line
     // is plain to see, in a 15 cm one it is hardly there.
-    let straight = scale(100.0 * stray / (length / PX_PER_MM), 0.2, 6.0);
-    let aim = scale((start + end) / 2.0, 0.7, 8.0);
+    let straight = scale(100.0 * stray / (length / PX_PER_MM), level.stray().0, level.stray().1);
+    let aim = (off_dot(start) + off_dot(end)) / 2.0;
 
-    let side = (normal.0 * k.signum(), normal.1 * k.signum());
-    let way = if side.1.abs() >= side.0.abs() { if side.1 > 0.0 { "down" } else { "up" } } else if side.0 > 0.0 { "right" } else { "left" };
+    let bow = (normal.0 * k, normal.1 * k);
+    // Misses are told from the edge of the dot.
+    let edge = |mm: f32| (mm - dot).max(0.5).ceil();
     let note = if aim >= CLEAN && straight >= CLEAN {
         "Straight, and right on the dots.".to_string()
     } else if straight <= aim {
-        if k.abs() * 0.73 >= wobble { format!("It bows {way} by {:.1} mm.", k.abs()) } else { "A bit wobbly: try one quicker sweep from the arm.".to_string() }
-    } else if over >= 1.5 && end >= start {
-        format!("It runs {over:.0} mm past the dot.")
-    } else if over <= -1.5 && end >= start {
-        format!("It stops {:.0} mm before the dot.", -over)
+        if k.abs() * 0.73 >= wobble { format!("It bows {} by {:.1} mm.", way(bow), k.abs()) } else { "A bit wobbly: try one quicker sweep from the arm.".to_string() }
+    } else if over >= 0.8 * end && end >= start {
+        format!("It runs {:.0} mm past the dot.", edge(over))
+    } else if over <= -0.8 * end && end >= start {
+        format!("It stops {:.0} mm before the dot.", edge(-over))
     } else if start > end {
-        format!("It starts {start:.0} mm from the dot.")
+        format!("It starts {:.0} mm from the dot.", edge(start))
     } else {
-        format!("It ends {end:.0} mm to the side of the dot.")
+        format!("It ends {:.0} mm to the side of the dot.", edge(end))
     };
     let secs = (stroke[stroke.len() - 1].ms.saturating_sub(stroke[0].ms) as f32 / 1000.0).max(0.001);
-    Some(Result { aim, straight, note, start, end, over, bow: k, wobble, mm_per_s: chord / PX_PER_MM / secs })
+    Some(Result { aim, straight, note, start, end, over, bow, wobble, mm_per_s: chord / PX_PER_MM / secs })
 }
 
 #[cfg(test)]
@@ -152,7 +191,7 @@ mod tests {
     #[test]
     fn a_perfect_line_either_way() {
         for s in [stroke(line), stroke(|t| line(1.0 - t))] {
-            let r = score(&s, A, B).unwrap();
+            let r = score(&s, A, B, Level::Small).unwrap();
             assert!(r.aim > 99.9 && r.straight > 99.9, "{r:?}");
             assert!(r.stars() == 3 && r.praise(None) == "Lovely line!");
         }
@@ -162,28 +201,41 @@ mod tests {
         // y grows downwards, so adding to y sags. The same whichever way it is drawn.
         let sag = |t: f32| (line(t).0, 800.0 + 36.0 * 4.0 * t * (1.0 - t));
         for s in [stroke(sag), stroke(|t| sag(1.0 - t))] {
-            let r = score(&s, A, B).unwrap();
-            assert!((r.bow.abs() - 36.0 / PX_PER_MM).abs() < 0.1 && r.wobble < 0.1, "{r:?}");
+            let r = score(&s, A, B, Level::Small).unwrap();
+            assert!((r.bow.0.hypot(r.bow.1) - 36.0 / PX_PER_MM).abs() < 0.1 && r.wobble < 0.1, "{r:?}");
             assert_eq!(r.note, "It bows down by 4.0 mm.");
         }
-        let r = score(&stroke(|t| (500.0 - 40.0 * 4.0 * t * (1.0 - t), 300.0 + 900.0 * t)), (500.0, 300.0), (500.0, 1200.0)).unwrap();
+        let r = score(&stroke(|t| (500.0 - 40.0 * 4.0 * t * (1.0 - t), 300.0 + 900.0 * t)), (500.0, 300.0), (500.0, 1200.0), Level::Small).unwrap();
         assert!(r.note.starts_with("It bows left"), "{r:?}");
     }
     #[test]
     fn wobble_is_not_bow() {
-        let r = score(&stroke(|t| (line(t).0, 800.0 + 20.0 * (t * 40.0).sin())), A, B).unwrap();
-        assert!(r.wobble > r.bow.abs() && r.note.starts_with("A bit wobbly"), "{r:?}");
+        let r = score(&stroke(|t| (line(t).0, 800.0 + 20.0 * (t * 40.0).sin())), A, B, Level::Small).unwrap();
+        assert!(r.wobble > r.bow.0.hypot(r.bow.1) && r.note.starts_with("A bit wobbly"), "{r:?}");
     }
     #[test]
     fn a_straight_line_that_misses_keeps_its_straightness() {
-        let long = score(&stroke(|t| (200.0 + 960.0 * t, 800.0)), A, B).unwrap();
-        assert!(long.straight > 99.0 && long.aim < 90.0 && long.over > 6.0, "{long:?}");
-        let tilted = score(&stroke(|t| (line(t).0, 800.0 + 90.0 * t)), A, B).unwrap();
+        let long = score(&stroke(|t| (200.0 + 960.0 * t, 800.0)), A, B, Level::Small).unwrap();
+        assert!(long.straight > 99.0 && long.aim < 60.0 && long.over > 6.0, "{long:?}");
+        let tilted = score(&stroke(|t| (line(t).0, 800.0 + 90.0 * t)), A, B, Level::Small).unwrap();
         assert!(tilted.straight > 99.0 && tilted.note.contains("to the side"), "{tilted:?}");
     }
     #[test]
+    fn bigger_dots_forgive_more() {
+        // 3 mm past the dot's middle, with a 1.5 mm bow.
+        let s = stroke(|t| (200.0 + 927.0 * t, 800.0 + 13.0 * 4.0 * t * (1.0 - t)));
+        let [big, medium, small] = Level::ALL.map(|l| score(&s, A, B, l).unwrap());
+        assert!(big.aim > 99.9 && medium.aim < big.aim && small.aim < medium.aim);
+        assert!(big.straight > medium.straight && medium.straight > small.straight);
+        assert!(small.note.contains("past the dot"), "{small:?}");
+    }
+    #[test]
+    fn ways_in_words() {
+        assert_eq!([way((-3.0, 0.5)), way((0.1, 2.0)), way((-1.0, -1.2))], ["left", "down", "up and left"]);
+    }
+    #[test]
     fn a_dab_is_not_an_attempt() {
-        assert!(score(&stroke(|t| (200.0 + 50.0 * t, 800.0)), A, B).is_none());
-        assert!(score(&[], A, B).is_none());
+        assert!(score(&stroke(|t| (200.0 + 50.0 * t, 800.0)), A, B, Level::Small).is_none());
+        assert!(score(&[], A, B, Level::Small).is_none());
     }
 }

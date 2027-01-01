@@ -60,13 +60,13 @@ fn events(f: &mut File) -> Vec<(u16, u16, i32)> {
 
 fn keep(g: &Game) -> io::Result<()> {
     let r = &g.rounds[g.at];
-    let Some((stroke, s)) = &r.done else { return Ok(()) };
+    let (Some((stroke, s)), Some(level)) = (&r.done, g.level) else { return Ok(()) };
     let t0 = stroke[0].ms;
     let pts: Vec<String> = stroke.iter().map(|p| format!("[{:.1},{:.1},{},{}]", p.at.0, p.at.1, p.pressure, p.ms - t0)).collect();
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let text = format!(
-        "{{\"at\":{at},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"bow\":{:.2},\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
-        r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.bow, s.wobble, s.over, pts.join(",")
+        "{{\"at\":{at},\"level\":\"{level:?}\",\"try\":{},\"from\":[{:.1},{:.1}],\"to\":[{:.1},{:.1}],\"straight\":{:.1},\"aim\":{:.1},\"bow\":[{:.2},{:.2}],\"wobble\":{:.2},\"over\":{:.2},\"xypt\":[{}]}}\n",
+        r.tries, r.from.0, r.from.1, r.to.0, r.to.1, s.straight, s.aim, s.bow.0, s.bow.1, s.wobble, s.over, pts.join(",")
     );
     OpenOptions::new().create(true).append(true).open(STROKES)?.write_all(text.as_bytes())
 }

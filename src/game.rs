@@ -3,7 +3,7 @@
 
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
-use crate::score::{score, Result, Sample, P};
+use crate::score::{score, way, Level, Result, Sample, P};
 use crate::text::Text;
 
 pub const ROUNDS: usize = 10;
@@ -39,6 +39,9 @@ pub enum Hand {
 pub struct Round {
     pub from: P,
     pub to: P,
+    /// The first try: the truest measure of skill.
+    pub first: Option<Result>,
+    pub tries: usize,
     /// The best try so far; the summary shows this one.
     pub best: Option<(Vec<Sample>, Result)>,
     /// The try before this one.
@@ -62,6 +65,8 @@ pub struct Game {
     hint: &'static str,
     /// Not known yet: the player is asked first.
     pub hand: Option<Hand>,
+    /// None while the player is choosing.
+    pub level: Option<Level>,
     rng: Rng,
     text: Text,
 }
@@ -80,7 +85,8 @@ fn easy_slant(hand: Hand) -> usize {
     if hand == Hand::Right { 3 } else { 1 }
 }
 
-fn targets(rng: &mut Rng, hand: Hand) -> Vec<Round> {
+fn targets(rng: &mut Rng, hand: Hand, level: Level) -> Vec<Round> {
+    let (shortest, step) = match level { Level::Big => (320.0, 35.0), Level::Medium => (380.0, 50.0), Level::Small => (380.0, 70.0) };
     // Every direction comes up at least twice, in random order, each a
     // little off true; the lines get longer as the game goes on.
     let mut dirs: Vec<usize> = (0..ROUNDS).map(|i| i % 4).collect();
@@ -100,11 +106,11 @@ fn targets(rng: &mut Rng, hand: Hand) -> Vec<Round> {
     }
     dirs.iter().enumerate().map(|(i, d)| {
         let angle = (*d as f32 * 45.0 + rng.next() * 30.0 - 15.0).to_radians();
-        let length = 380.0 + 70.0 * i as f32;
+        let length = shortest + step * i as f32;
         let (dx, dy) = (angle.cos() * length, angle.sin() * length);
         let x = FIELD.x as f32 + dx.abs() / 2.0 + rng.next() * (FIELD.w as f32 - dx.abs());
         let y = FIELD.y as f32 + dy.abs() / 2.0 + rng.next() * (FIELD.h as f32 - dy.abs());
-        Round { from: (x - dx / 2.0, y - dy / 2.0), to: (x + dx / 2.0, y + dy / 2.0), best: None, before: None, done: None }
+        Round { from: (x - dx / 2.0, y - dy / 2.0), to: (x + dx / 2.0, y + dy / 2.0), first: None, tries: 0, best: None, before: None, done: None }
     }).collect()
 }
 
@@ -152,6 +158,23 @@ fn stars<S: Surface>(s: &mut S, cx: i32, cy: i32, r: i32, n: usize) {
     }
 }
 
+/// One end of a line: a target to land in, or at the small size a point.
+fn dot<S: Surface>(s: &mut S, c: P, level: Level) {
+    let r = level.radius();
+    if level == Level::Small {
+        return disc(s, c, r, BLACK);
+    }
+    // A ring, so that the ink inside it stays visible.
+    for i in 0..r * 8 {
+        let a = i as f32 * std::f32::consts::TAU / (r * 8) as f32;
+        s.fill(Rect::new((c.0 + a.cos() * r as f32) as i32 - 2, (c.1 + a.sin() * r as f32) as i32 - 2, 4, 4), BLACK);
+    }
+}
+
+fn level_button(i: usize) -> Rect {
+    Rect::new(90, 380 + 420 * i as i32, SCREEN_W - 180, 360)
+}
+
 /// A piece of live ink. Returns the area touched.
 pub fn ink<S: Surface>(s: &mut S, a: P, b: P) -> Rect {
     line(s, a, b, PEN_W, BLACK, 0);
@@ -161,20 +184,17 @@ pub fn ink<S: Surface>(s: &mut S, a: P, b: P) -> Rect {
 
 impl Game {
     pub fn new(seed: u64, hand: Option<Hand>) -> Self {
-        let mut g = Game { rounds: Vec::new(), at: 0, hint: "", hand, rng: Rng::new(seed), text: Text::default() };
-        g.restart();
-        g
+        Game { rounds: Vec::new(), at: 0, hint: "", hand, level: None, rng: Rng::new(seed), text: Text::default() }
     }
 
     fn restart(&mut self) {
-        self.rounds = self.hand.map_or(Vec::new(), |h| targets(&mut self.rng, h));
+        self.rounds = self.hand.zip(self.level).map_or(Vec::new(), |(h, l)| targets(&mut self.rng, h, l));
         self.at = 0;
         self.hint = "Join the dots in one stroke. Start at either one.";
     }
 
-    /// Before the first line and at the end, the hand can be changed.
-    fn hand_shown(&self) -> bool {
-        self.hand.is_some() && (self.at == ROUNDS || (self.at == 0 && self.rounds[0].best.is_none()))
+    fn choosing_level(&self) -> bool {
+        self.hand.is_some() && self.level.is_none()
     }
 
     /// Whether the pen leaves ink now.
@@ -183,14 +203,20 @@ impl Game {
     }
 
     pub fn on_button(&self, x: i32, y: i32) -> bool {
-        inside(QUIT, x, y) || (self.hand_shown() && inside(HAND, x, y)) || (!self.drawing() && (inside(AGAIN, x, y) || inside(NEXT, x, y)))
+        if self.choosing_level() {
+            return inside(QUIT, x, y) || inside(HAND, x, y) || (0..3).any(|i| inside(level_button(i), x, y));
+        }
+        inside(QUIT, x, y) || (!self.drawing() && (inside(AGAIN, x, y) || inside(NEXT, x, y)))
     }
 
     /// The pen was lifted after drawing `stroke`. True if it was scored.
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> bool {
         let Some(r) = self.rounds.get_mut(self.at) else { return false };
-        match score(&stroke, r.from, r.to) {
+        let Some(level) = self.level else { return false };
+        match score(&stroke, r.from, r.to, level) {
             Some(result) => {
+                r.tries += 1;
+                r.first.get_or_insert_with(|| result.clone());
                 if r.best.as_ref().is_none_or(|(_, b)| result.straight + result.aim > b.straight + b.aim) {
                     r.best = Some((stroke.clone(), result.clone()));
                 }
@@ -211,15 +237,25 @@ impl Game {
         if !self.on_button(x, y) {
             return Tap::Nothing;
         }
-        if self.hand.is_none() || inside(HAND, x, y) {
-            let left = if self.hand.is_none() { inside(AGAIN, x, y) } else { self.hand == Some(Hand::Right) };
-            self.hand = Some(if left { Hand::Left } else { Hand::Right });
-            self.restart();
+        if self.hand.is_none() {
+            self.hand = Some(if inside(AGAIN, x, y) { Hand::Left } else { Hand::Right });
+            return Tap::Redraw;
+        }
+        if self.level.is_none() {
+            if inside(HAND, x, y) {
+                self.hand = Some(if self.hand == Some(Hand::Left) { Hand::Right } else { Hand::Left });
+            } else {
+                self.level = (0..3).find(|i| inside(level_button(*i), x, y)).map(|i| Level::ALL[i]);
+                self.restart();
+            }
             return Tap::Redraw;
         }
         let over = self.at == ROUNDS;
         match (over, inside(AGAIN, x, y)) {
-            (true, true) => return Tap::Quit,
+            (true, true) => {
+                self.level = None;
+                return Tap::Redraw;
+            }
             (true, false) => {
                 self.restart();
                 return Tap::Redraw;
@@ -249,9 +285,20 @@ impl Game {
             self.button(s, NEXT, "Right");
             return;
         }
-        if self.hand_shown() {
+        let Some(level) = self.level else {
+            self.text.draw(s, 90, 260, "Choose your dots", 90.0, BLACK);
             self.button(s, HAND, if self.hand == Some(Hand::Left) { "Left-handed" } else { "Right-handed" });
-        }
+            for (i, l) in Level::ALL.iter().enumerate() {
+                let r = level_button(i);
+                self.button(s, r, "");
+                self.text.draw(s, r.x + 60, r.y + r.h / 2 + 22, l.name(), 72.0, BLACK);
+                let (y, x0, x1) = ((r.y + r.h / 2) as f32, 760.0, 1180.0);
+                line(s, (x0, y), (x1, y), PEN_W, BLACK, 0);
+                dot(s, (x0, y), *l);
+                dot(s, (x1, y), *l);
+            }
+            return;
+        };
         let Some(r) = self.rounds.get(self.at) else { return self.draw_summary(s) };
         self.text.draw(s, 90, 95, &format!("Line {} of {ROUNDS}", self.at + 1), 60.0, BLACK);
         if let Some((stroke, result)) = &r.done {
@@ -269,13 +316,14 @@ impl Game {
             self.text.draw(s, 90, 1665, self.hint, 54.0, BLACK);
         }
         for p in [r.from, r.to] {
-            disc(s, p, 11, BLACK);
+            dot(s, p, level);
         }
     }
 
-    /// What the whole game says about the player's lines.
+    /// What the whole game says about the player's lines, going by the first
+    /// try at each: later ones show patience more than habit.
     pub fn advice(&self) -> Vec<String> {
-        let done: Vec<_> = self.rounds.iter().filter_map(|r| r.best.as_ref().map(|d| (direction(r.from, r.to), &d.1))).collect();
+        let done: Vec<_> = self.rounds.iter().filter_map(|r| r.first.as_ref().map(|d| (direction(r.from, r.to), d))).collect();
         let mean = |v: Vec<f32>| v.iter().sum::<f32>() / v.len().max(1) as f32;
         let mut out = Vec::new();
         let by: Vec<(f32, usize)> = (0..4)
@@ -289,9 +337,20 @@ impl Game {
         } else {
             out.push("Just as straight in every direction!".to_string());
         }
+        // A habit: lines in one direction that bow to the same side.
+        let habit = (0..4).filter_map(|d| {
+            let bows: Vec<P> = done.iter().filter(|(e, _)| *e == d).map(|(_, r)| r.bow).collect();
+            let v = (mean(bows.iter().map(|b| b.0).collect()), mean(bows.iter().map(|b| b.1).collect()));
+            let (size, loose) = (v.0.hypot(v.1), mean(bows.iter().map(|b| b.0.hypot(b.1)).collect()));
+            (bows.len() >= 2 && size >= 1.0 && size >= 0.7 * loose).then_some((size, d, v))
+        }).fold(None, |a: Option<(f32, usize, P)>, b| if a.is_some_and(|a| a.0 >= b.0) { a } else { Some(b) });
+        if let Some((size, d, v)) = habit {
+            out.push(format!("Lines {} tend to bow {} by {size:.0} mm.", DIRECTIONS[d], way(v)));
+        }
+        let dot = self.level.map_or(0.0, |l| l.radius() as f32 / crate::device::PX_PER_MM);
         let over = mean(done.iter().map(|(_, r)| r.over).collect());
-        if over.abs() >= 1.0 {
-            out.push(format!("They tend to {} by {:.0} mm.", if over > 0.0 { "run past the dot" } else { "stop short" }, over.abs()));
+        if over.abs() >= dot + 1.0 {
+            out.push(format!("Your lines tend to {} by {:.0} mm.", if over > 0.0 { "run past the dot" } else { "stop short" }, over.abs() - dot));
         }
         out
     }
@@ -301,23 +360,25 @@ impl Game {
         let total: usize = done.iter().map(|(_, d)| d.1.stars()).sum();
         self.text.draw(s, 90, 95, "Your ten lines", 60.0, BLACK);
         self.text.draw(s, 90, 230, &format!("{total} stars out of {}", 3 * ROUNDS), 90.0, BLACK);
+        let clean = self.rounds.iter().filter(|r| r.first.as_ref().is_some_and(|f| f.stars() == 3)).count();
+        self.text.draw(s, 90, 310, &format!("Three stars first time: {clean} of {ROUNDS}"), 64.0, BLACK);
         for (i, line) in self.advice().iter().enumerate() {
-            self.text.draw(s, 90, 320 + 70 * i as i32, line, 54.0, BLACK);
+            self.text.draw(s, 90, 390 + 65 * i as i32, line, 54.0, BLACK);
         }
-        let (w, h) = (408, 300);
+        let (w, h) = (408, 285);
         for (i, (r, (stroke, result))) in done.iter().enumerate() {
-            let (x, y) = (90 + (i as i32 % 3) * w, 440 + (i as i32 / 3) * h);
+            let (x, y) = (90 + (i as i32 % 3) * w, 560 + (i as i32 / 3) * h);
             // Each line on the same scale, centred in its cell.
             let k = 0.2;
             let mid = ((r.from.0 + r.to.0) / 2.0, (r.from.1 + r.to.1) / 2.0);
-            let to = |p: P| (x as f32 + w as f32 / 2.0 + (p.0 - mid.0) * k, y as f32 + 120.0 + (p.1 - mid.1) * k);
+            let to = |p: P| (x as f32 + w as f32 / 2.0 + (p.0 - mid.0) * k, y as f32 + 110.0 + (p.1 - mid.1) * k);
             line(s, to(r.from), to(r.to), 3, grey16(10), 0);
             for p in stroke.windows(2) {
                 line(s, to(p[0].at), to(p[1].at), 2, BLACK, 0);
             }
-            stars(s, x + w / 2, y + 255, 22, result.stars());
+            stars(s, x + w / 2, y + 240, 22, result.stars());
         }
-        self.button(s, AGAIN, "Quit");
+        self.button(s, AGAIN, "Change dots");
         self.button(s, NEXT, "Play again");
     }
 }
@@ -330,7 +391,7 @@ mod tests {
     fn targets_fit_the_field_and_cover_every_direction() {
         for seed in 1..500 {
             let hand = if seed % 2 == 0 { Hand::Left } else { Hand::Right };
-            let t = targets(&mut Rng::new(seed * 7919), hand);
+            let t = targets(&mut Rng::new(seed * 7919), hand, Level::ALL[seed as usize % 3]);
             assert_eq!(direction(t[0].from, t[0].to), easy_slant(hand));
             assert!(t[..3].iter().all(|r| direction(r.from, r.to) != 4 - easy_slant(hand)));
             for d in 0..4 {
@@ -346,9 +407,12 @@ mod tests {
         let mut g = Game::new(5, None);
         assert!(!g.drawing());
         assert_eq!(g.tap(AGAIN.x + 5, AGAIN.y + 5), Tap::Redraw);
-        assert!(g.hand == Some(Hand::Left) && g.drawing());
+        assert!(g.hand == Some(Hand::Left) && !g.drawing());
         assert_eq!(g.tap(HAND.x + 5, HAND.y + 5), Tap::Redraw);
-        assert!(g.hand == Some(Hand::Right) && g.drawing());
+        assert!(g.hand == Some(Hand::Right) && !g.drawing());
+        let pick = level_button(2);
+        assert_eq!(g.tap(pick.x + 5, pick.y + 5), Tap::Redraw);
+        assert!(g.level == Some(Level::Small) && g.drawing());
         assert_eq!(g.tap(NEXT.x + 5, NEXT.y + 5), Tap::Nothing); // nothing drawn yet
         for i in 0..ROUNDS {
             assert_eq!(g.at, i);
@@ -368,5 +432,27 @@ mod tests {
         assert_eq!(g.tap(NEXT.x + 5, NEXT.y + 5), Tap::Redraw);
         assert!(g.at == 0 && g.drawing());
         assert_eq!(g.tap(QUIT.x + 5, QUIT.y + 5), Tap::Quit);
+        g.at = ROUNDS;
+        assert_eq!(g.tap(AGAIN.x + 5, AGAIN.y + 5), Tap::Redraw);
+        assert!(g.choosing_level() && !g.drawing());
+    }
+    #[test]
+    fn a_habit_is_named() {
+        let mut g = Game::new(5, Some(Hand::Left));
+        g.level = Some(Level::Small);
+        g.restart();
+        for i in 0..ROUNDS {
+            let (a, b) = (g.rounds[i].from, g.rounds[i].to);
+            // Only lines going up to the right bow, to their upper left.
+            let h = if direction(a, b) == 3 { -25.0 } else { 0.0 };
+            let s = (0..=50).map(|j| {
+                let t = j as f32 / 50.0;
+                let o = h * 4.0 * t * (1.0 - t);
+                Sample { at: (a.0 + (b.0 - a.0) * t + o * 0.7, a.1 + (b.1 - a.1) * t + o * 0.7), pressure: 1, ms: j }
+            }).collect();
+            g.at = i;
+            g.stroke(s);
+        }
+        assert_eq!(g.advice()[1], "Lines up to the right tend to bow up and left by 3 mm.");
     }
 }

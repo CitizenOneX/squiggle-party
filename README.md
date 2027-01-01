@@ -5,11 +5,16 @@ one exercise: join two dots in one stroke, ten times. Each line gets one to
 three stars, what went well, and one thing to work on. Behind that are two
 scores: how far the line strays from a straight line between its own ends,
 and how close it starts and ends to the dots. A line can be tried again; the
-best try counts. The direction to practise most is named at the end.
+best try counts. The last screen also says how many lines got three stars at
+the first try, and names habits seen in those first tries.
+
+There are three levels: **big**, **medium** and **small** dots. Landing
+anywhere inside a dot is perfect aim; bigger dots also come with shorter
+lines and ask less straightness for three stars.
 
 The game asks once which hand you draw with. It opens with the slant that
 suits that hand and leaves the awkward one for later. The hand can be changed
-before the first line and on the last screen.
+where the dots are chosen.
 
     tools/check.sh [folder]   run the tests on the Mac; draw the screens as PNGs
     tools/play.sh             build, copy to the tablet and start it

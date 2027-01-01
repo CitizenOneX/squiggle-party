@@ -20,6 +20,9 @@ fn main() {
     let mut g = Game::new(20270101, None);
     save(&g, format!("{dir}/0-hand.png"));
     g.tap(200, 1760);
+    save(&g, format!("{dir}/0-level.png"));
+    let level: usize = std::env::args().nth(2).and_then(|l| l.parse().ok()).unwrap_or(0);
+    g.tap(200, 500 + 420 * level as i32);
     save(&g, format!("{dir}/1-start.png"));
     for i in 0..ROUNDS {
         let (a, b) = (g.rounds[i].from, g.rounds[i].to);
