@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run the tests on the Mac and, given a folder, draw the screens there as PNGs.
-# Usage: tools/check.sh [folder [0|1|2: big, medium or small dots [1: ghost lines]]]
+# Usage: tools/check.sh [folder [0|1|2: big, medium or small dots [1: ghost lines, 2: roller coaster]]]
 set -eu
 RUST_ENV="${RUST_ENV:-/Volumes/Projects/Tools/rust/env.sh}"
 [ -f "$RUST_ENV" ] && . "$RUST_ENV"

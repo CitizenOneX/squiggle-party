@@ -1,14 +1,19 @@
 # rM1-linedraw
 
-A game for practising line drawing on a reMarkable 1. There are two
-exercises, of ten lines each:
+A game for practising line drawing on a reMarkable 1. There are three
+exercises:
 
 - **Dot to dot**: join two dots in one stroke.
-- **Ghost lines**: the dots show for 2 to 4 seconds and disappear; draw the
-  line that joined them from memory. This trains judging place, length and
+- **Ghost lines**: the dots show for 1.5 to 3 seconds and disappear (sooner
+  if the pen comes down); draw the line that joined them from memory. This trains judging place, length and
   angle, and the tips are about those.
+- **Roller coaster**: trace a row of hills, bowls, waves or loops, then fit a
+  different number of them in the same space, between the same lines. These
+  are the shapes of letters without being letters. Stars are for the right
+  number, even widths, reaching the lines and ending in the dot; the tracing
+  is for practice and can be skipped. Six rides, one of them tall.
 
-Each line gets one to
+The first two have ten lines. Each line gets one to
 three stars, what went well, and one thing to work on. Behind that are two
 scores: how far the line strays from a straight line between its own ends,
 and how close it starts and ends to the dots. A line can be tried again; the

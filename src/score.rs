@@ -12,13 +12,19 @@ pub enum Exercise {
     Dots,
     /// The dots show for a moment, then the line is drawn from memory.
     Ghost,
+    /// Fit a number of bumps between two dots: see `bumps`.
+    Bumps,
 }
 
 impl Exercise {
-    pub const ALL: [Exercise; 2] = [Exercise::Dots, Exercise::Ghost];
+    pub const ALL: [Exercise; 3] = [Exercise::Dots, Exercise::Ghost, Exercise::Bumps];
 
     pub fn name(self) -> &'static str {
-        match self { Exercise::Dots => "Dot to dot", Exercise::Ghost => "Ghost lines" }
+        match self { Exercise::Dots => "Dot to dot", Exercise::Ghost => "Ghost lines", Exercise::Bumps => "Roller coaster" }
+    }
+    /// How many lines a game has.
+    pub fn rounds(self) -> usize {
+        if self == Exercise::Bumps { crate::bumps::RIDES } else { 10 }
     }
 }
 
@@ -37,6 +43,9 @@ impl Level {
     /// the dots as they are drawn, so those to be remembered are larger.
     pub fn radius(self, exercise: Exercise) -> i32 {
         match (exercise, self) {
+            (Exercise::Bumps, Level::Big) => 36,
+            (Exercise::Bumps, Level::Medium) => 26,
+            (Exercise::Bumps, Level::Small) => 18,
             (_, Level::Big) => 45,
             (Exercise::Dots, Level::Medium) => 20,
             (Exercise::Dots, Level::Small) => 7,
@@ -44,7 +53,10 @@ impl Level {
             (Exercise::Ghost, Level::Small) => 27,
         }
     }
-    pub fn name(self) -> &'static str {
+    pub fn name(self, exercise: Exercise) -> &'static str {
+        if exercise == Exercise::Bumps {
+            return match self { Level::Big => "Big", Level::Medium => "Medium", Level::Small => "Small" };
+        }
         match self { Level::Big => "Big dots", Level::Medium => "Medium dots", Level::Small => "Small dots" }
     }
     /// How far from the middle of a dot (mm) aim is still perfect, and
@@ -58,11 +70,12 @@ impl Level {
             (Exercise::Ghost, Level::Big) => (dot, 45.0),
             (Exercise::Ghost, Level::Medium) => (dot, 32.0),
             (Exercise::Ghost, Level::Small) => (dot, 21.0),
+            (Exercise::Bumps, _) => (dot, dot + 10.0), // has its own scoring
         }
     }
     /// How long a ghost line's dots stay.
     pub fn look_ms(self) -> u64 {
-        match self { Level::Big => 4000, Level::Medium => 3000, Level::Small => 2000 }
+        match self { Level::Big => 3000, Level::Medium => 2300, Level::Small => 1500 }
     }
     /// Straying, as a percentage of the length, that is still perfect, and
     /// that scores nothing.
@@ -81,7 +94,7 @@ pub struct Sample {
 
 #[derive(Clone, Debug)]
 pub struct Result {
-    /// 0 to 100.
+    /// 0 to 100. For bumps, `straight` is how even and well sized they are.
     pub aim: f32,
     pub straight: f32,
     /// Both ends are in the dots, or at least their ink touches them.
@@ -104,6 +117,7 @@ pub struct Result {
     pub longer: f32,
     pub turned: f32,
     pub mm_per_s: f32,
+    pub bumps: Option<crate::bumps::Seen>,
 }
 
 impl Result {
@@ -125,6 +139,16 @@ impl Result {
 
     /// What went well, to say before what to work on.
     pub fn praise(&self, before: Option<&Result>) -> &'static str {
+        if let Some(b) = &self.bumps {
+            return match (self.stars(), before) {
+                (3, _) => "What a ride!",
+                _ if self.close => "So close!",
+                (_, Some(o)) if self.straight >= o.straight + 5.0 => "Smoother than last time!",
+                _ if b.count == b.want => "Right number!",
+                (2, _) => "Good ride!",
+                _ => "Good start!",
+            };
+        }
         match (self.stars(), before) {
             (3, _) => "Lovely line!",
             _ if self.close => "So close!",
@@ -139,12 +163,12 @@ impl Result {
 }
 
 /// Straightness at or above this is good enough for three stars.
-const CLEAN: f32 = 85.0;
+pub(crate) const CLEAN: f32 = 85.0;
 /// Wobble (mm) that hardly shows. Straightness alone lets more through in a
 /// long line, as it goes by the length.
 const STEADY: f32 = 0.65;
 /// Half the thickness of the pen's line, in pixels.
-const HALF_PEN: f32 = 2.5;
+pub(crate) const HALF_PEN: f32 = 2.5;
 
 /// A direction on the screen in words, such as "left" or "up and left".
 pub fn way(v: P) -> String {
@@ -153,13 +177,13 @@ pub fn way(v: P) -> String {
     if w < 0.5 * h { y.into() } else if h < 0.5 * w { x.into() } else { format!("{y} and {x}") }
 }
 
-fn dist(a: P, b: P) -> f32 {
+pub(crate) fn dist(a: P, b: P) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
 /// `n` points evenly spaced along the path, so that slow parts, which have
 /// more samples, do not count for more.
-fn resample(pts: &[P], n: usize) -> Vec<P> {
+pub(crate) fn resample(pts: &[P], n: usize) -> Vec<P> {
     let total: f32 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
     let (mut out, mut seg, mut before) = (Vec::with_capacity(n), 0, 0.0);
     for i in 0..n {
@@ -176,7 +200,7 @@ fn resample(pts: &[P], n: usize) -> Vec<P> {
 }
 
 /// 100 at `best` or less, 0 at `worst` or more.
-fn scale(v: f32, best: f32, worst: f32) -> f32 {
+pub(crate) fn scale(v: f32, best: f32, worst: f32) -> f32 {
     100.0 * (1.0 - (v - best) / (worst - best)).clamp(0.0, 1.0)
 }
 
@@ -253,7 +277,7 @@ pub fn score(stroke: &[Sample], from: P, to: P, exercise: Exercise, level: Level
         format!("It ends {:.0} mm to the side of the dot.", edge(end))
     };
     let secs = (stroke[stroke.len() - 1].ms.saturating_sub(stroke[0].ms) as f32 / 1000.0).max(0.001);
-    Some(Result { aim, straight, inside, close, note, start, end, over, bow, wobble, moved, longer, turned, mm_per_s: chord / PX_PER_MM / secs })
+    Some(Result { aim, straight, inside, close, note, start, end, over, bow, wobble, moved, longer, turned, mm_per_s: chord / PX_PER_MM / secs, bumps: None })
 }
 
 #[cfg(test)]
@@ -327,7 +351,7 @@ mod tests {
     }
     #[test]
     fn three_stars_mean_what_the_screen_shows() {
-        for e in Exercise::ALL {
+        for e in [Exercise::Dots, Exercise::Ghost] {
             for l in Level::ALL {
                 let r = l.radius(e) as f32;
                 let miss = |px: f32| score(&stroke(|t| (200.0 + (900.0 + px) * t, 800.0)), A, B, e, l).unwrap();

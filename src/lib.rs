@@ -1,3 +1,4 @@
+pub mod bumps;
 pub mod chord;
 pub mod device;
 pub mod fb;

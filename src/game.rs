@@ -1,13 +1,15 @@
 //! Ten lines between pairs of dots, then a summary. Holds the state and
 //! draws it; knows nothing of the tablet's devices.
 
+use crate::bumps::{self, Shape, Track, EMPTY_Y, TRACE_Y};
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
 use crate::players::{Hand, Played, Player, MOST};
 use crate::score::{score, way, Exercise, Level, Result, Sample, P};
 use crate::text::Text;
 
-pub const ROUNDS: usize = 10;
+/// Lines in a game of dots or ghost lines.
+const ROUNDS: usize = 10;
 /// Where lines are drawn; text and buttons stay outside it.
 const FIELD: Rect = Rect::new(90, 190, SCREEN_W - 180, 1310);
 const QUIT: Rect = Rect::new(SCREEN_W - 210, 30, 180, 90);
@@ -46,6 +48,15 @@ pub struct Round {
     before: Option<Result>,
     /// The try on the screen.
     pub done: Option<(Vec<Sample>, Result)>,
+    /// Only in the roller coaster: what to draw, and the player's tracing.
+    pub track: Option<Track>,
+    trace: Option<Vec<Sample>>,
+}
+
+impl Round {
+    fn new(from: P, to: P, track: Option<Track>) -> Self {
+        Round { from, to, first: None, tries: 0, best: None, before: None, done: None, track, trace: None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +74,8 @@ pub struct Game {
     hint: &'static str,
     /// A ghost line's dots are showing, and the pen does nothing yet.
     looking: bool,
+    /// The pen made the dots disappear before their time.
+    early: bool,
     players: Vec<Player>,
     /// Which of them is playing; None while choosing.
     player: Option<usize>,
@@ -118,7 +131,16 @@ fn targets(rng: &mut Rng, hand: Hand, level: Level) -> Vec<Round> {
         let (dx, dy) = (angle.cos() * length, angle.sin() * length);
         let x = FIELD.x as f32 + dx.abs() / 2.0 + rng.next() * (FIELD.w as f32 - dx.abs());
         let y = FIELD.y as f32 + dy.abs() / 2.0 + rng.next() * (FIELD.h as f32 - dy.abs());
-        Round { from: (x - dx / 2.0, y - dy / 2.0), to: (x + dx / 2.0, y + dy / 2.0), first: None, tries: 0, best: None, before: None, done: None }
+        Round::new((x - dx / 2.0, y - dy / 2.0), (x + dx / 2.0, y + dy / 2.0), None)
+    }).collect()
+}
+
+fn rides(rng: &mut Rng, level: Level) -> Vec<Round> {
+    let width = bumps::size(level).1;
+    let x = (SCREEN_W as f32 - width) / 2.0;
+    bumps::tracks(level, || rng.next()).into_iter().map(|t| {
+        let y = EMPTY_Y - t.dots_up();
+        Round::new((x, y), (x + width, y), Some(t))
     }).collect()
 }
 
@@ -183,6 +205,34 @@ fn player_button(i: usize) -> Rect {
     Rect::new(90 + 627 * (i as i32 % 2), 340 + 330 * (i as i32 / 2), 597, 290)
 }
 
+const NOW_FIT: &str = "Now fill the empty track, in one go.";
+const NO_LIFTING: &str = "Keep the pen down all the way to the other dot.";
+
+/// A path as dots to follow, or joined up.
+fn path<S: Surface>(s: &mut S, pts: &[P], w: i32, colour: u16, dotted: bool) {
+    let mut since = f32::MAX;
+    for p in pts.windows(2) {
+        if !dotted {
+            line(s, p[0], p[1], w, colour, 0);
+            continue;
+        }
+        since += (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1);
+        if since >= 17.0 {
+            since = 0.0;
+            line(s, p[1], p[1], w, colour, 0);
+        }
+    }
+}
+
+/// The lines to write between. Black only, as the fast waveform that shows
+/// live ink would spoil greys near it.
+fn guides<S: Surface>(s: &mut S, base: f32, unit: f32) {
+    let (a, b) = (90.0, SCREEN_W as f32 - 90.0);
+    line(s, (a, base), (b, base), 2, BLACK, 0);
+    line(s, (a, base - unit), (b, base - unit), 2, BLACK, 12);
+    line(s, (a, base - 2.0 * unit), (b, base - 2.0 * unit), 2, BLACK, 4);
+}
+
 /// The big buttons of the two choosing screens.
 fn choice(i: usize) -> Rect {
     Rect::new(90, 380 + 420 * i as i32, SCREEN_W - 180, 360)
@@ -204,14 +254,20 @@ impl Game {
         players.truncate(MOST);
         let player = (players.len() == 1).then_some(0);
         let hand = players[0].hand;
-        Game { rounds: Vec::new(), at: 0, hint: "", looking: false, players, player, hand, history, best_before: None, exercise: None, level: None, rng: Rng::new(seed), text: Text::default() }
+        Game { rounds: Vec::new(), at: 0, hint: "", looking: false, early: false, players, player, hand, history, best_before: None, exercise: None, level: None, rng: Rng::new(seed), text: Text::default() }
     }
 
     fn restart(&mut self) {
-        self.rounds = self.level.map_or(Vec::new(), |l| targets(&mut self.rng, self.hand, l));
+        self.rounds = match (self.exercise, self.level) {
+            (Some(Exercise::Bumps), Some(l)) => rides(&mut self.rng, l),
+            (_, Some(l)) => targets(&mut self.rng, self.hand, l),
+            _ => Vec::new(),
+        };
         self.at = 0;
-        self.hint = "Join the dots in one stroke. Start at either one.";
         self.look();
+        if self.exercise == Some(Exercise::Dots) {
+            self.hint = "Join the dots in one stroke. Start at either one.";
+        }
     }
 
     pub fn player_name(&self) -> &str {
@@ -240,15 +296,27 @@ impl Game {
 
     /// A ghost line starts with a look at its dots.
     fn look(&mut self) {
-        self.looking = self.exercise == Some(Exercise::Ghost) && self.at < ROUNDS;
+        self.early = false;
+        self.looking = self.exercise == Some(Exercise::Ghost) && self.at < self.rounds.len();
+        if self.exercise == Some(Exercise::Bumps) {
+            let traced = self.rounds.get(self.at).is_some_and(|r| r.trace.is_some());
+            self.hint = if traced { NOW_FIT } else { "Ride along the dotted track in one go." };
+        }
         if self.looking {
-            self.hint = "Look where the dots are. They will disappear...";
+            self.hint = "Look where the dots are. Start when you are ready!";
         }
     }
 
     /// How long the dots now on the screen stay, if they are to disappear.
     pub fn look_ms(&self) -> Option<u64> {
         self.level.filter(|_| self.looking).map(Level::look_ms)
+    }
+
+    /// The pen was put down while the dots were showing: they go at once,
+    /// and the line counts.
+    pub fn start_early(&mut self) {
+        self.hide();
+        self.early = true;
     }
 
     pub fn hide(&mut self) {
@@ -281,7 +349,7 @@ impl Game {
             return (0..self.players.len()).any(|i| inside(player_button(i), x, y));
         }
         if self.exercise.is_none() {
-            return inside(HAND, x, y) || (self.players.len() > 1 && inside(CHANGE, x, y)) || (0..2).any(|i| inside(choice(i), x, y));
+            return inside(HAND, x, y) || (self.players.len() > 1 && inside(CHANGE, x, y)) || (0..3).any(|i| inside(choice(i), x, y));
         }
         self.finished() && (inside(AGAIN, x, y) || inside(NEXT, x, y))
     }
@@ -290,7 +358,24 @@ impl Game {
     pub fn stroke(&mut self, stroke: Vec<Sample>) -> bool {
         let Some(r) = self.rounds.get_mut(self.at) else { return false };
         let (Some(exercise), Some(level)) = (self.exercise, self.level) else { return false };
-        match score(&stroke, r.from, r.to, exercise, level) {
+        if let Some(t) = &r.track {
+            let mean = stroke.iter().map(|s| s.at.1).sum::<f32>() / stroke.len().max(1) as f32;
+            if mean < t.split() {
+                let wide = stroke[stroke.len() - 1].at.0 - stroke[0].at.0;
+                if wide.abs() < 0.4 * (r.to.0 - r.from.0) {
+                    self.hint = NO_LIFTING;
+                } else {
+                    r.trace = Some(stroke);
+                    self.hint = NOW_FIT;
+                }
+                return false;
+            }
+        }
+        let result = match &r.track {
+            Some(t) => bumps::score(&stroke, r.from, r.to, t, level),
+            None => score(&stroke, r.from, r.to, exercise, level),
+        };
+        match result {
             Some(result) => {
                 r.tries += 1;
                 r.first.get_or_insert_with(|| result.clone());
@@ -301,7 +386,11 @@ impl Game {
                 true
             }
             None => {
-                self.hint = "Too short: draw the whole line in one stroke.";
+                self.hint = if exercise == Exercise::Bumps { NO_LIFTING } else { "Too short: draw the whole line in one stroke." };
+                if self.early {
+                    // Only a touch: the dots had not had their time.
+                    self.look();
+                }
                 false
             }
         }
@@ -325,7 +414,7 @@ impl Game {
             } else if inside(CHANGE, x, y) {
                 self.player = None;
             } else {
-                self.exercise = (0..2).find(|i| inside(choice(*i), x, y)).map(|i| Exercise::ALL[i]);
+                self.exercise = (0..3).find(|i| inside(choice(*i), x, y)).map(|i| Exercise::ALL[i]);
             }
             return Tap::Redraw;
         }
@@ -338,7 +427,7 @@ impl Game {
             }
             return Tap::Redraw;
         }
-        let over = self.at == ROUNDS;
+        let over = self.at == self.rounds.len();
         match (over, inside(AGAIN, x, y)) {
             (true, true) => {
                 (self.exercise, self.level) = (None, None);
@@ -354,7 +443,7 @@ impl Game {
             }
             (false, false) => {
                 self.at += 1;
-                if self.at == ROUNDS {
+                if self.at == self.rounds.len() {
                     self.record();
                 }
             }
@@ -403,6 +492,10 @@ impl Game {
                 match e {
                     Exercise::Dots => line(s, (760.0, y), (1180.0, y), PEN_W, BLACK, 0),
                     Exercise::Ghost => line(s, (760.0, y), (1180.0, y), 4, grey16(9), 16),
+                    Exercise::Bumps => path(s, &Shape::Loops.path(5, (760.0, y + 45.0), (1180.0, y + 45.0), 90.0), PEN_W, BLACK, false),
+                }
+                if *e == Exercise::Bumps {
+                    continue;
                 }
                 for x in [760.0, 1180.0] {
                     disc(s, (x, y), 12, if *e == Exercise::Dots { BLACK } else { grey16(9) });
@@ -412,7 +505,7 @@ impl Game {
         };
         let Some(level) = self.level else {
             self.text.draw(s, 90, 95, exercise.name(), 60.0, BLACK);
-            self.text.draw(s, 90, 260, "Choose your dots", 90.0, BLACK);
+            self.text.draw(s, 90, 260, if exercise == Exercise::Bumps { "How big?" } else { "Choose your dots" }, 90.0, BLACK);
             self.button(s, BACK, "Back");
             let last = Level::ALL.into_iter().filter(|l| self.like(*l).next().is_some()).max_by_key(|l| {
                 self.history.iter().rposition(|g| self.like(*l).any(|h| std::ptr::eq(h, g)))
@@ -420,14 +513,19 @@ impl Game {
             for (i, l) in Level::ALL.iter().enumerate() {
                 let r = choice(i);
                 self.button(s, r, "");
-                self.text.draw(s, r.x + 60, r.y + r.h / 2 + 22, l.name(), 72.0, BLACK);
+                self.text.draw(s, r.x + 60, r.y + r.h / 2 + 22, l.name(exercise), 72.0, BLACK);
                 if let Some(best) = self.like(*l).map(|g| g.first).max() {
-                    self.text.draw(s, r.x + 60, r.y + r.h / 2 + 85, &format!("Best first time: {best} of {ROUNDS}"), 44.0, BLACK);
+                    self.text.draw(s, r.x + 60, r.y + r.h / 2 + 85, &format!("Best first time: {best} of {}", exercise.rounds()), 44.0, BLACK);
                 }
                 if last == Some(*l) {
                     self.text.draw(s, r.x + 60, r.y + 75, "Last played", 44.0, BLACK);
                 }
                 let (y, x0, x1) = ((r.y + r.h / 2) as f32, 760.0, 1180.0);
+                if exercise == Exercise::Bumps {
+                    let h = bumps::size(*l).0;
+                    path(s, &Shape::Hills.path(4, (x0, y + h / 2.0), (x0 + h * 3.1, y + h / 2.0), h), PEN_W, BLACK, false);
+                    continue;
+                }
                 line(s, (x0, y), (x1, y), PEN_W, BLACK, 0);
                 dot(s, (x0, y), exercise, *l);
                 dot(s, (x1, y), exercise, *l);
@@ -435,20 +533,38 @@ impl Game {
             return;
         };
         let Some(r) = self.rounds.get(self.at) else { return self.draw_summary(s) };
-        self.text.draw(s, 90, 95, &format!("Line {} of {ROUNDS}", self.at + 1), 60.0, BLACK);
+        self.text.draw(s, 90, 95, &format!("{} {} of {}", if r.track.is_some() { "Ride" } else { "Line" }, self.at + 1, self.rounds.len()), 60.0, BLACK);
+        if let Some(t) = &r.track {
+            let up = TRACE_Y - t.dots_up();
+            let (a, b) = ((r.from.0, up), (r.to.0, up));
+            for (base, label) in [(TRACE_Y, format!("Trace {} {}", t.trace, t.shape.name())), (EMPTY_Y, format!("Now fit {} in here", t.want))] {
+                guides(s, base, t.unit);
+                self.text.draw(s, 90, (base - 2.0 * t.unit) as i32 - 50, &label, 72.0, BLACK);
+            }
+            path(s, &t.shape.path(t.trace, a, b, t.height()), 6, BLACK, true);
+            for p in [a, b] {
+                dot(s, p, exercise, level);
+            }
+            for w in r.trace.iter().flat_map(|t| t.windows(2)) {
+                line(s, w[0].at, w[1].at, PEN_W, BLACK, 0);
+            }
+        }
         if let Some((stroke, result)) = &r.done {
             for w in stroke.windows(2) {
                 line(s, w[0].at, w[1].at, PEN_W, BLACK, 0);
             }
             // The true line goes on top, in grey, so that both stay visible.
-            line(s, r.from, r.to, 3, grey16(9), 0);
+            match &r.track {
+                Some(t) => path(s, &t.shape.path(t.want, r.from, r.to, t.height()), 3, grey16(9), false),
+                None => line(s, r.from, r.to, 3, grey16(9), 0),
+            }
             let praise = if r.tries >= 4 && result.stars() < 3 { "Good practice! Ready for the next one?" } else { result.praise(r.before.as_ref()) };
             // Beside the stars, so with less room.
             self.text.draw(s, 90, 1590, praise, self.text.fit(praise, 72.0, 920), BLACK);
             self.text.draw(s, 90, 1665, &result.note, self.text.fit(&result.note, 54.0, 920), BLACK);
             stars(s, 1210, 1585, 48, result.stars());
             self.button(s, AGAIN, "Try again");
-            self.button(s, NEXT, if self.at + 1 == ROUNDS { "Results" } else { "Next" });
+            self.button(s, NEXT, if self.at + 1 == self.rounds.len() { "Results" } else { "Next" });
         } else {
             self.text.draw(s, 90, 1665, self.hint, self.text.fit(self.hint, 54.0, SCREEN_W - 180), BLACK);
         }
@@ -465,6 +581,23 @@ impl Game {
         let done: Vec<_> = self.rounds.iter().filter_map(|r| r.first.as_ref().map(|d| (direction(r.from, r.to), d))).collect();
         let mean = |v: Vec<f32>| v.iter().sum::<f32>() / v.len().max(1) as f32;
         let mut out = Vec::new();
+        let seen: Vec<&bumps::Seen> = done.iter().filter_map(|(_, r)| r.bumps.as_ref()).collect();
+        if !seen.is_empty() {
+            out.push(format!("Right number first time: {} of {}.", seen.iter().filter(|b| b.count == b.want).count(), seen.len()));
+            let last = mean(seen.iter().map(|b| b.last).collect());
+            out.push(if last < 0.8 {
+                "The last one tends to get squashed: plan for it from the start."
+            } else if last > 1.25 {
+                "The last one tends to be wide: use up the room earlier."
+            } else {
+                "You plan the space well, right to the end."
+            }.to_string());
+            let top = mean(seen.iter().filter(|b| b.count > 0).map(|b| b.top).collect());
+            if top.abs() >= 0.15 {
+                out.push(if top > 0.0 { "They tend to go over the line." } else { "They tend to stop short of the line." }.to_string());
+            }
+            return out;
+        }
         let by: Vec<(f32, usize)> = (0..4)
             .filter(|d| done.iter().any(|(e, _)| e == d))
             .map(|d| (mean(done.iter().filter(|(e, _)| *e == d).map(|(_, r)| r.straight).collect()), d))
@@ -517,9 +650,9 @@ impl Game {
             title = format!("{}: {title}, {} hand", self.player_name(), self.hand.name());
         }
         self.text.draw(s, 90, 95, &title, self.text.fit(&title, 60.0, QUIT.x - 120), BLACK);
-        self.text.draw(s, 90, 230, &format!("{total} stars out of {}", 3 * ROUNDS), 90.0, BLACK);
+        self.text.draw(s, 90, 230, &format!("{total} stars out of {}", 3 * self.rounds.len()), 90.0, BLACK);
         let clean = self.rounds.iter().filter(|r| r.first.as_ref().is_some_and(|f| f.stars() == 3)).count();
-        let mut first = format!("Three stars first time: {clean} of {ROUNDS}");
+        let mut first = format!("Three stars first time: {clean} of {}", self.rounds.len());
         match self.best_before {
             Some(b) if clean > b => first += ". Your best yet!",
             Some(b) if clean == b && b > 0 => first += ". Same as your best!",
@@ -534,10 +667,13 @@ impl Game {
         for (i, (r, (stroke, result))) in done.iter().enumerate() {
             let (x, y) = (90 + (i as i32 % 3) * w, 560 + (i as i32 / 3) * h);
             // Each line on the same scale, centred in its cell.
-            let k = 0.17;
+            let k = if r.track.is_some() { 0.3 } else { 0.17 };
             let mid = ((r.from.0 + r.to.0) / 2.0, (r.from.1 + r.to.1) / 2.0);
             let to = |p: P| (x as f32 + w as f32 / 2.0 + (p.0 - mid.0) * k, y as f32 + 110.0 + (p.1 - mid.1) * k);
-            line(s, to(r.from), to(r.to), 3, grey16(10), 0);
+            match &r.track {
+                Some(t) => path(s, &t.shape.path(t.want, to(r.from), to(r.to), t.height() * k), 3, grey16(10), false),
+                None => line(s, to(r.from), to(r.to), 3, grey16(10), 0),
+            }
             for p in stroke.windows(2) {
                 line(s, to(p[0].at), to(p[1].at), 2, BLACK, 0);
             }
@@ -627,9 +763,14 @@ mod tests {
             (-50..50).any(|d| s.get(p.0 as i32 + d, p.1 as i32) != WHITE)
         };
         let (a, b) = (g.rounds[0].from, g.rounds[0].to);
-        assert!(g.look_ms() == Some(4000) && !g.drawing() && ink(&g, a));
+        assert!(g.look_ms() == Some(3000) && !g.drawing() && ink(&g, a));
         // Nothing but Quit answers while looking.
         assert_eq!(g.tap(NEXT.x + 5, NEXT.y + 5), Tap::Nothing);
+        // The pen may come down early. A mere touch brings the dots back.
+        let s = |at, ms| Sample { at, pressure: 1, ms };
+        g.start_early();
+        assert!(g.drawing() && !ink(&g, a));
+        assert!(!g.stroke(vec![s(a, 0), s((a.0 + 5.0, a.1), 9)]) && g.look_ms().is_some() && ink(&g, a));
         g.hide();
         assert!(g.look_ms().is_none() && g.drawing() && !ink(&g, a));
         let s = |at, ms| Sample { at, pressure: 1, ms };
@@ -644,6 +785,28 @@ mod tests {
         g.looking = false;
         g.tap(NEXT.x + 5, NEXT.y + 5);
         assert!(g.at == 0 && g.look_ms().is_some());
+    }
+    #[test]
+    fn a_ride_is_traced_and_then_fitted() {
+        let mut g = Game::new(9, Vec::new(), Vec::new());
+        for i in [2, 0] {
+            g.tap(choice(i).x + 5, choice(i).y + 5);
+        }
+        assert!(g.drawing() && g.look_ms().is_none() && g.rounds.len() == bumps::RIDES);
+        for i in 0..bumps::RIDES {
+            let (a, b, t) = (g.rounds[i].from, g.rounds[i].to, g.rounds[i].track.unwrap());
+            let pen = |n, dy: f32| -> Vec<Sample> {
+                t.shape.path(n, (a.0, a.1 - dy), (b.0, b.1 - dy), t.height()).into_iter().map(|at| Sample { at, pressure: 1, ms: 0 }).collect()
+            };
+            // Tracing is for practice: no stars, and not needed.
+            if i != 1 {
+                assert!(!g.stroke(pen(t.trace, EMPTY_Y - TRACE_Y)) && g.drawing() && g.rounds[i].trace.is_some());
+            }
+            assert!(g.stroke(pen(t.want, 0.0)) && g.finished());
+            g.tap(NEXT.x + 5, NEXT.y + 5);
+        }
+        assert!(g.at == bumps::RIDES && g.finished() && g.history()[0].stars == 18 && g.history()[0].first == 6);
+        assert_eq!(g.advice(), ["Right number first time: 6 of 6.", "You plan the space well, right to the end."]);
     }
     #[test]
     fn the_longest_advice_fits_without_shrinking() {

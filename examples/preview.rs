@@ -3,7 +3,7 @@
 
 use linedraw::device::{SCREEN_H, SCREEN_W};
 use linedraw::fb::MemSurface;
-use linedraw::game::{Game, ROUNDS};
+use linedraw::game::Game;
 use linedraw::score::Sample;
 
 fn save(g: &Game, path: String) {
@@ -28,7 +28,7 @@ fn main() {
     save(&g, format!("{dir}/0-game.png"));
     let arg = |n: usize| std::env::args().nth(n).and_then(|l| l.parse::<usize>().ok()).unwrap_or(0);
     let ghost = arg(3) == 1;
-    g.tap(200, 500 + 420 * ghost as i32);
+    g.tap(200, 500 + 420 * arg(3) as i32);
     save(&g, format!("{dir}/0-level.png"));
     g.tap(200, 500 + 420 * arg(2) as i32);
     save(&g, format!("{dir}/1-start.png"));
@@ -36,9 +36,27 @@ fn main() {
         g.hide();
         save(&g, format!("{dir}/1-hidden.png"));
     }
-    for i in 0..ROUNDS {
+    for i in 0..g.rounds.len() {
         g.hide();
         let (a, b) = (g.rounds[i].from, g.rounds[i].to);
+        if let Some(t) = g.rounds[i].track {
+            // Shaky, and squashed towards the end.
+            let pen = |n: usize, dy: f32, squash: f32| -> Vec<Sample> {
+                t.shape.path(n, (a.0, a.1 - dy), (b.0, b.1 - dy), t.height() * 0.95).into_iter().enumerate().map(|(j, p)| {
+                    let u = (p.0 - a.0) / (b.0 - a.0);
+                    let x = a.0 + (b.0 - a.0) * (u + squash * u * (1.0 - u));
+                    Sample { at: (x, p.1 + 4.0 * (j as f32 * 0.21).sin()), pressure: 2000, ms: j as u64 * 6 }
+                }).collect()
+            };
+            g.stroke(pen(t.trace, linedraw::bumps::EMPTY_Y - linedraw::bumps::TRACE_Y, 0.02));
+            if i == 0 {
+                save(&g, format!("{dir}/1-traced.png"));
+            }
+            g.stroke(pen(if i == 2 { t.want - 1 } else { t.want }, 0.0, [0.1, 0.5, 0.2][i % 3]));
+            save(&g, format!("{dir}/2-ride-{i}.png"));
+            g.tap(1000, 1760);
+            continue;
+        }
         let n = 150;
         let stroke = (0..=n).map(|j| {
             let t = j as f32 / n as f32;
