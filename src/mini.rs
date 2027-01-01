@@ -340,8 +340,100 @@ const FOUR: [(&str, &str); 4] = [
     ("star", "M50 0 L80.900 95.100 L0 36.300 L100 36.300 L19.100 95.100 Z"),
 ];
 
+/// The box each of the four is drawn in.
+fn box_of(i: usize) -> Rect {
+    Rect::new(90 + 622 * (i as i32 % 2), 215 + 630 * (i as i32 / 2), 602, 610)
+}
+/// The middle of the room for drawing: under the name, above the verdict.
 fn quarter(i: usize) -> P {
-    (MID.0 + if i % 2 == 0 { -312.0 } else { 312.0 }, if i < 2 { 560.0 } else { 1190.0 })
+    let r = box_of(i);
+    ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32 + 5.0)
+}
+
+/// The `n` points of a closed line that enclose the most: its corners, in order.
+fn corners(l: &[P], n: usize) -> Vec<P> {
+    let p = resample(l, 49);
+    let area = |a: P, b: P, c: P| ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).abs();
+    let (mut best, mut out) = (-1.0, Vec::new());
+    for i in 0..48 {
+        for k in i + 2..48 {
+            // The best corner on each side of the line from i to k.
+            let far = |r: std::ops::Range<usize>| r.map(|j| (area(p[i], p[j], p[k]), j)).fold((-1.0, 0), |a, b| if b.0 > a.0 { b } else { a });
+            let (x, y) = (far(i + 1..k), if n == 4 { far(k + 1..48) } else { (0.0, 0) });
+            if y.0 >= 0.0 && x.0 + y.0 > best {
+                best = x.0 + y.0;
+                out = if n == 4 { vec![p[i], p[x.1], p[k], p[y.1]] } else { vec![p[i], p[x.1], p[k]] };
+            }
+        }
+    }
+    out
+}
+
+fn turned(shape: &[P], by: f32) -> Vec<P> {
+    let (s, c) = by.sin_cos();
+    shape.iter().map(|p| (p.0 * c - p.1 * s, p.0 * s + p.1 * c)).collect()
+}
+
+/// What is said of a good one.
+const FINE: [&str; 4] = ["lovely and round!", "super square!", "sharp as can be!", "what a star!"];
+
+/// How good one of the `FOUR` shapes is: points, the shape it was measured
+/// against, and why. Only what makes the shape what it is counts: any
+/// triangle is a triangle, and nothing has to stand upright.
+fn judge(i: usize, ink: &[P], level: Level) -> (f32, Vec<P>, &'static str) {
+    let one = |l: &[P]| vec![l.to_vec()];
+    let (_, w, h) = bounds(&one(ink));
+    let size = (w + h) / 2.0;
+    let loose = pick(level, [1.0, 0.8, 0.62]);
+    let off = |shape: &[P]| 100.0 * apart(&one(ink), &one(shape), size / 110.0) / size;
+    let worst = |v: &[(f32, &'static str)], good: &'static str| v.iter().copied().fold((85.0, good), |a, b| if b.0 < a.0 { b } else { a }).1;
+    let closed = |mut c: Vec<P>| { c.push(c[0]); c };
+    match i {
+        0 => {
+            let p = resample(ink, 120);
+            let c = (p.iter().map(|q| q.0).sum::<f32>() / 120.0, p.iter().map(|q| q.1).sum::<f32>() / 120.0);
+            let r = p.iter().map(|q| dist(*q, c)).sum::<f32>() / 120.0;
+            let shape: Vec<P> = (0..=60).map(|i| (i as f32 / 60.0 * TAU).sin_cos()).map(|(s, k)| (c.0 + r * k, c.1 + r * s)).collect();
+            let round = scale(off(&shape), 1.2, 12.0 * loose);
+            let gap = scale(100.0 * dist(ink[0], ink[ink.len() - 1]) / size, 9.0, 60.0);
+            (0.85 * round + 0.15 * gap, shape, worst(&[(round, if (w / h).ln().abs() > 0.14 { "a bit of an egg" } else { "a bit bumpy" }), (gap, "the ends don't meet")], FINE[0]))
+        }
+        1 => {
+            let c = corners(ink, 4);
+            let side = |i: usize| dist(c[i], c[(i + 1) % 4]);
+            let (short, long) = (0..4).map(side).fold((f32::MAX, 0.0f32), |a, b| (a.0.min(b), a.1.max(b)));
+            let bend = (0..4).map(|i| {
+                let (a, b, d) = (c[(i + 3) % 4], c[i], c[(i + 1) % 4]);
+                let t = (a.1 - b.1).atan2(a.0 - b.0) - (d.1 - b.1).atan2(d.0 - b.0);
+                ((t.to_degrees().rem_euclid(360.0) - 180.0).abs() - 90.0).abs()
+            }).fold(0.0, f32::max);
+            let straight = scale(off(&closed(c.clone())), 1.2, 8.0 * loose);
+            let same = scale(long / short.max(1.0), 1.1, 1.0 + 1.5 * loose);
+            let square = scale(bend, 7.0, 45.0 * loose);
+            let tall = (side(0) + side(2) - side(1) - side(3)).abs() > 0.15 * (long + short);
+            (0.35 * straight + 0.4 * same + 0.25 * square, closed(c), worst(&[
+                (straight, "wobbly sides"), (same, if tall { "more of a rectangle" } else { "sides not the same" }), (square, "a bit skew"),
+            ], FINE[1]))
+        }
+        2 => {
+            let c = corners(ink, 3);
+            let shape = closed(c.clone());
+            let straight = scale(off(&shape), 1.2, 8.0 * loose);
+            let area = ((c[1].0 - c[0].0) * (c[2].1 - c[0].1) - (c[1].1 - c[0].1) * (c[2].0 - c[0].0)).abs() / 2.0;
+            let long = (0..3).map(|i| dist(c[i], c[(i + 1) % 3])).fold(0.0, f32::max);
+            // Height over the longest side; an even one has 0.87.
+            let fat = scale(-2.0 * area / (long * long), -0.4, -0.08);
+            (0.8 * straight + 0.2 * fat, shape, worst(&[(straight, "wobbly sides"), (fat, "very thin")], FINE[2]))
+        }
+        _ => {
+            // Turned whichever way suits it best.
+            let star: Vec<P> = lines(FOUR[3].1).remove(0);
+            let fitted = (-12..12).map(|k| over(&[turned(&star, k as f32 * 3.0f32.to_radians())], &one(ink)).0.remove(0));
+            let (d, shape) = fitted.map(|f| (off(&f), f)).fold((f32::MAX, Vec::new()), |a, b| if b.0 < a.0 { b } else { a });
+            let p = scale(d, 2.0, 15.0 * loose);
+            (p, shape, if p >= 85.0 { FINE[3] } else if p >= 45.0 { "points not all the same" } else { "five points, all alike" })
+        }
+    }
 }
 
 const SLICES: [(P, f32); 3] = [((380.0, 540.0), 480.0), ((1024.0, 540.0), 480.0), ((MID.0, 1160.0), 560.0)];
@@ -677,7 +769,13 @@ impl Turn {
                     self.hint = "Bigger, and in one go!".into();
                     return Step::Again;
                 }
-                (nearest(&|i| dist(mid, quarter(i)), 4), 4)
+                let i = nearest(&|i| dist(mid, quarter(i)), 4);
+                let (_, w, h) = bounds(std::slice::from_ref(&pts));
+                if dist(a, b) > 0.3 * (w + h) {
+                    self.hint = format!("Keep the pen down for the whole {}!", FOUR[i].0);
+                    return Step::Again;
+                }
+                (i, 4)
             }
             Puzzle::Coaster(t) => {
                 let i = nearest(&|i| (mid.1 - (t[i].0.unit * -0.5 + if i == 0 { 680.0 } else { 1260.0 })).abs(), 2);
@@ -790,23 +888,17 @@ impl Turn {
             }
             Puzzle::Shapes => {
                 let (mut sum, mut best) = (0.0, (-1.0, ""));
-                for (i, (name, art)) in FOUR.iter().enumerate() {
-                    let p = in_part(i).map_or(0.0, |(_, l)| {
-                        let l = [l.clone()];
-                        let (shape, size) = over(&lines(art), &l);
-                        let (_, w, h) = bounds(&l);
-                        let (_, tw, th) = bounds(&shape);
-                        // Squashed shapes show more than the distance tells.
-                        let squash = 100.0 * ((w / h) / (tw / th)).ln().abs() * 0.12;
-                        let gap = if i == 3 { 0.0 } else { 100.0 * dist(l[0][0], l[0][l[0].len() - 1]) / size * 0.05 };
-                        let d = 100.0 * apart(&l, &shape, size / 120.0) / size + squash + gap;
-                        scale(d, pick(self.level, [1.8, 1.4, 1.1]), pick(self.level, [13.0, 10.0, 8.0]))
-                    });
+                for (i, (name, _)) in FOUR.iter().enumerate() {
+                    let Some((_, l)) = in_part(i) else { continue };
+                    let (p, _, why) = judge(i, l, self.level);
+                    // No fault-finding with a good one.
+                    let why = if p >= 85.0 { FINE[i] } else { why };
                     sum += p / 4.0;
                     if p > best.0 {
                         best = (p, name);
                     }
-                    labels.push(((quarter(i).0, quarter(i).1 + 20.0), format!("{p:.0}")));
+                    let r = box_of(i);
+                    labels.push(((quarter(i).0, (r.y + r.h - 22) as f32), format!("{p:.0}: {why}")));
                 }
                 (sum, if best.0 > 0.0 { format!("Your {} was the best of them.", best.1) } else { "Each one in a single go!".into() })
             }
@@ -924,7 +1016,7 @@ impl Turn {
         match &self.puzzle {
             Puzzle::Ropes(r) => r.iter().map(|(a, b)| resample(&[*a, *b], 60)).collect(),
             Puzzle::Mirror { .. } | Puzzle::Flash(_) => self.target(),
-            Puzzle::Shapes => FOUR.iter().enumerate().map(|(i, f)| placed(&lines(f.1), (quarter(i).0, quarter(i).1 + 20.0), 4.2).remove(0)).collect(),
+            Puzzle::Shapes => FOUR.iter().enumerate().map(|(i, f)| placed(&lines(f.1), quarter(i), 4.2).remove(0)).collect(),
             Puzzle::Race { road, .. } => vec![road.clone()],
             Puzzle::Mines { safe, .. } => vec![safe.clone()],
             Puzzle::Coaster(t) => t.iter().map(|(t, a, b)| t.shape.path(t.want, *a, *b, t.height())).collect(),
@@ -993,16 +1085,19 @@ impl Turn {
                 }
             },
             Puzzle::Shapes => for (i, (name, art)) in FOUR.iter().enumerate() {
-                let c = quarter(i);
-                text.centred(s, c.0 as i32 + 30, c.1 as i32 - 240, name, 60.0, BLACK);
-                for l in placed(&lines(art), (c.0 - text.width(name, 60.0) as f32 / 2.0 - 30.0, c.1 - 258.0), 0.5) {
-                    thick(s, &l, 4.0, BLACK);
+                let r = box_of(i);
+                let (x0, y0, x1, y1) = (r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32);
+                for (a, b) in [((x0, y0), (x1, y0)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1)), ((x1, y0), (x1, y1))] {
+                    line(s, a, b, 2, BLACK, 10);
                 }
+                // Small and in the corner, so that the room is for drawing.
+                for l in placed(&lines(art), (x0 + 42.0, y0 + 42.0), 0.42) {
+                    thick(s, &l, 3.0, BLACK);
+                }
+                text.draw(s, r.x + 80, r.y + 58, name, 52.0, BLACK);
                 if let Some(j) = self.part.iter().position(|p| *p == i).filter(|_| over) {
-                    let ink = points_of(&self.strokes[j..=j]);
-                    for l in self::over(&lines(art), &ink).0 {
-                        thick(s, &l, 4.0, grey);
-                    }
+                    let ink = points_of(&self.strokes[j..=j]).remove(0);
+                    thick(s, &judge(i, &ink, self.level).1, 4.0, grey);
                 }
             },
             Puzzle::Race { road, half } => {
@@ -1121,12 +1216,18 @@ impl Turn {
                 }
                 _ => {
                     // On white, so that it can be read over a drawing.
-                    let w = text.width(label, 64.0);
+                    let px = text.fit(label, if self.mini == Mini::Shapes { 54.0 } else { 64.0 }, 570);
+                    let w = text.width(label, px);
                     s.fill(Rect::new(p.0 as i32 - w / 2 - 12, p.1 as i32 - 54, w + 24, 72), WHITE);
-                    text.centred(s, p.0 as i32, p.1 as i32, label, 64.0, BLACK);
+                    text.centred(s, p.0 as i32, p.1 as i32, label, px, BLACK);
                 }
             }
         }
+    }
+
+    /// What each part came to.
+    pub fn said(&self) -> Vec<&str> {
+        self.labels.iter().map(|l| l.1.as_str()).collect()
     }
 
     pub fn hint(&self) -> &str {
@@ -1232,6 +1333,32 @@ mod tests {
                 assert!((bad.points < good.points || mini == Mini::Mines) && bad.points >= 3, "{mini:?} {level:?} {seed}: {good:?} {bad:?}");
             }
         }
+    }
+    #[test]
+    fn a_shape_is_judged_by_what_makes_it_that_shape() {
+        let p = |i: usize, path: &str| { let (p, _, why) = judge(i, &placed(&lines(path), MID, 4.0)[0], Level::Big); (p, why) };
+        // Any triangle will do, and a square may stand on its corner.
+        for t in ["M50 0 L80 90 L20 90 Z", "M10 10 L90 90 L10 90 Z", "M50 0 L100 86 L0 86 Z"] {
+            assert!(p(2, t).0 > 95.0, "{t} {:?}", p(2, t));
+        }
+        assert!(p(1, "M50 0 L100 50 L50 100 L0 50 Z").0 > 95.0);
+        let long = p(1, "M30 0 L70 0 L70 90 L30 90 Z");
+        assert!(long.1 == "more of a rectangle" && (30.0..75.0).contains(&long.0), "{long:?}");
+        let egg = p(0, "E 50 50 30 48");
+        assert!(egg.1 == "a bit of an egg" && egg.0 > 15.0 && egg.0 < 80.0, "{egg:?}");
+        // The wrong shape is not worth much.
+        for (i, wrong) in [(1, "E 50 50 50 50"), (2, "E 50 50 50 50"), (0, "M50 0 L100 86 L0 86 Z"), (3, "M0 0 H100 V100 H0 Z")] {
+            assert!(p(i, wrong).0 < 66.0, "{i} {:?}", p(i, wrong));
+        }
+    }
+    #[test]
+    fn half_a_square_gets_another_go() {
+        let mut t = Turn::new(Mini::Shapes, Level::Big, Hand::Right, &mut Rng::new(5));
+        t.shown(0);
+        let c = quarter(1);
+        let side = resample(&[(c.0, c.1 - 180.0), (c.0, c.1 + 180.0)], 30).into_iter().map(|at| Sample { at, pressure: 1, ms: 0 }).collect();
+        assert_eq!(t.stroke(side), Step::Again);
+        assert!(t.hint().contains("whole square") && t.strokes.is_empty());
     }
     #[test]
     fn nothing_drawn_is_no_disaster() {

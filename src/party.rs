@@ -20,6 +20,8 @@ struct Seat {
     /// Where the piece stands on the board, on its way to `coins`.
     shown: i32,
     turn: Option<Turn>,
+    /// What the page was made from, so that it can be made again.
+    seed: u64,
     points: i32,
     gain: i32,
     place: usize,
@@ -149,7 +151,7 @@ impl Party {
         let mut rng = Rng::new(seed);
         let mut order: Vec<usize> = (0..players.len()).collect();
         rng.shuffle(&mut order);
-        let seats = players.into_iter().map(|player| Seat { player, coins: 0, shown: 0, turn: None, points: 0, gain: 0, place: 0, best: 0, last_places: 0, sum: 0, record: false }).collect();
+        let seats = players.into_iter().map(|player| Seat { player, coins: 0, shown: 0, turn: None, seed: 0, points: 0, gain: 0, place: 0, best: 0, last_places: 0, sum: 0, record: false }).collect();
         let first = minis[0];
         let mut p = Party {
             seats, minis, round: 0, order, at: 0, stage: Stage::Intro, sure: false, count: 0, seed, bests, prizes: Vec::new(), rng, over: false,
@@ -228,7 +230,9 @@ impl Party {
         let p = &self.seats[at].player;
         // The same page for everyone, unless seeing it before would help.
         let seed = self.seed + if mini.secret() { at as u64 * 7907 } else { 0 };
-        self.seats[at].turn = Some(Turn::new(mini, p.level, p.hand, &mut Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))));
+        let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let turn = Turn::new(mini, p.level, p.hand, &mut Rng::new(seed));
+        (self.seats[at].turn, self.seats[at].seed) = (Some(turn), seed);
     }
 
     fn record(&self, mini: Mini, level: crate::score::Level) -> Option<&Best> {
@@ -245,7 +249,7 @@ impl Party {
         let Some(turn) = &seat.turn else { return };
         seat.points = turn.score.as_ref().map_or(0, |s| s.points);
         let id = seat.player.id.clone();
-        let (points, log) = (seat.points, format!("\"player\":{id:?},\"hand\":\"{}\",{}", seat.player.hand.name(), turn.log()));
+        let (points, log) = (seat.points, format!("\"player\":{id:?},\"hand\":\"{}\",\"seed\":{},{}", seat.player.hand.name(), seat.seed, turn.log()));
         self.strokes.push(log);
         self.stage = Stage::Scored;
         self.count = 0;
