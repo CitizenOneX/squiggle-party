@@ -1445,7 +1445,7 @@ impl Turn {
                 let full = scale(d.all, 0.975, 0.0) / 100.0;
                 let neat = scale(d.spilt, 0.005, pick(self.level, [0.30, 0.24, 0.18])) / 100.0;
                 // By how much grey there was: some pictures have more.
-                let quick = scale(ms as f32 / 1000.0 / page.much(), pick(self.level, [0.16, 0.17, 0.18]), 0.9) / 100.0;
+                let quick = scale(ms as f32 / 1000.0 / page.much(), pick(self.level, [0.22, 0.24, 0.26]), 1.1) / 100.0;
                 // To be quick is worth nothing without being neat.
                 let p = full.powi(2) * (30.0 + 45.0 * neat + 25.0 * neat * quick);
                 (p, if d.all < 0.9 {
@@ -1801,7 +1801,9 @@ impl Turn {
                 for l in points_of(&self.strokes) {
                     page.ink(s, &l);
                 }
-                if over {
+                if !over {
+                    page.sample(s, text);
+                } else {
                     page.treat(s, &page.done(&self.strokes));
                 }
             }

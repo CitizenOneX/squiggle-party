@@ -101,7 +101,7 @@ pub fn thick<S: Surface>(s: &mut S, line: &[P], w: f32, colour: u16) {
         if len > 0.01 && w > 3.0 {
             let (nx, ny) = (-dy / len * r, dx / len * r);
             fill(s, &[vec![(p[0].0 + nx, p[0].1 + ny), (p[1].0 + nx, p[1].1 + ny), (p[1].0 - nx, p[1].1 - ny), (p[0].0 - nx, p[0].1 - ny)]], colour);
-        } else {
+        } else if w <= 4.0 {
             crate::game::line(s, p[0], p[1], w.round().max(1.0) as i32, colour, 0);
         }
     }
@@ -328,6 +328,13 @@ mod tests {
             let ink = s.pixels.iter().filter(|p| **p == BLACK).count();
             assert!((9_000..120_000).contains(&ink), "{name}: {ink}");
         }
+    }
+    #[test]
+    fn a_pen_that_rests_leaves_a_round_dot() {
+        let (mut still, mut dot) = (MemSurface::new(), MemSurface::new());
+        thick(&mut still, &[(500.0, 500.0), (500.0, 500.0)], 54.0, BLACK);
+        ball(&mut dot, (500.0, 500.0), 27.0, BLACK);
+        assert!(still.pixels == dot.pixels);
     }
     #[test]
     fn a_filled_square_has_its_area() {
