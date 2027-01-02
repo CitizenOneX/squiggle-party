@@ -15,7 +15,7 @@ if [ "${1:-}" = --which ]; then
     exit
 fi
 cargo build -q --release --bin linedraw
-for u in rm1cc linedraw; do
+for u in rm1cc linedraw magicpaper; do
     if $T "systemctl is-active --quiet $u"; then echo "$u is running on the tablet: end it first" >&2; exit 1; fi
 done
 put $REL/linedraw linedraw

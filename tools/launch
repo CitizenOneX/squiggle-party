@@ -3,7 +3,7 @@
 # interface (xochitl) away and starts the game; /home/root/linedraw/restore
 # brings it back however the game ends. Nothing is written outside /home/root.
 DIR=/home/root/linedraw
-for unit in rm1cc linedraw; do
+for unit in rm1cc linedraw magicpaper; do
     if systemctl is-active --quiet "$unit"; then
         echo "launch: $unit has the screen: end it first" >&2
         exit 1
@@ -11,8 +11,9 @@ for unit in rm1cc linedraw; do
 done
 systemctl reset-failed linedraw 2>/dev/null
 systemctl stop xochitl
-# Conflicts: if an rM1cc session starts, the game gives way to it.
-systemd-run --unit=linedraw --collect --quiet -p Conflicts=rm1cc.service \
+# No Conflicts=rm1cc.service: it does not stop the game, and can keep the next
+# rM1cc session from starting. The game gives way by itself (src/rm1cc.rs).
+systemd-run --unit=linedraw --collect --quiet \
     -p ExecStopPost="$DIR/restore" "$DIR/linedraw" && exit 0
 echo "launch: the game did not start" >&2
 "$DIR/restore"
