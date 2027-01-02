@@ -26,13 +26,13 @@ git status --short                # commit first, so that the version means some
 Copy only when the user has said that the tablet is free. Then check it:
 
 ```sh
-ssh -o BatchMode=yes rm1 'systemctl is-active linedraw rm1cc'   # both: inactive
+ssh -o BatchMode=yes rm1 'systemctl is-active linedraw rm1cc magicpaper'   # all: inactive
 pgrep -fl "console.ts --tablet"                                 # nothing
 ```
 
 (Without the cable, add `-o HostName=rm1 -o HostKeyAlias=10.11.99.1`.)
 
-- **If a game or an rM1cc session is running, stop.** Never end it. Say that
+- **If a game, an rM1cc session or Magic Paper is running, stop.** Never end it. Say that
   the branch is ready, and wait to be told that they have finished.
 - Not reachable usually means asleep. Only a person can wake it: ask.
 

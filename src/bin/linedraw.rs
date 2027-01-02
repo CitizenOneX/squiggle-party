@@ -9,6 +9,7 @@ use linedraw::fb::*;
 use linedraw::game::Game;
 use linedraw::party::read_scores;
 use linedraw::players::{history, players, read_profiles};
+use linedraw::rm1cc;
 use linedraw::score::Sample;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -29,6 +30,8 @@ const SCORES: &str = "/home/root/linedraw/scores";
 const GAMES: &str = "/home/root/linedraw/games";
 /// Left alone this long, the game ends, so the tablet can sleep again.
 const IDLE: Duration = Duration::from_secs(1200);
+/// How often to look whether rM1cc wants the screen.
+const LOOK: Duration = Duration::from_millis(250);
 /// A finger counts only this long after the pen was last near the screen:
 /// before that it is probably the drawing hand.
 const PALM: Duration = Duration::from_millis(700);
@@ -217,19 +220,32 @@ fn run() -> io::Result<&'static str> {
     let mut waiting = false;
     let mut wake_at: Option<Instant> = None;
     let (mut slot, mut finger, mut finger_ok) = (0, (0, 0), false);
+    let mut looked = Instant::now();
+    // Since when nothing has happened and nothing was due.
+    let mut quiet = Instant::now();
     loop {
+        if looked.elapsed() >= LOOK {
+            looked = Instant::now();
+            if rm1cc::starting() {
+                return Ok("making way for rM1cc");
+            }
+        }
         if let Some((marker, _)) = next.filter(|_| waiting_for != next.map(|n| n.0)) {
             waiting_for = Some(marker);
             let _ = ask.send(marker);
         }
         let mut fds = [pen.as_raw_fd(), touch.as_raw_fd(), keys.as_raw_fd(), panel.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-        let wait = match wake_at {
-            _ if hold.timing() => Duration::from_millis(50),
+        let due = match wake_at {
+            _ if hold.timing() => Some(Duration::from_millis(50)),
             // Rounded up, so as not to wake a moment early and spin.
-            Some(t) => t.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-            None => IDLE,
+            Some(t) => Some(t.saturating_duration_since(Instant::now()) + Duration::from_millis(1)),
+            None => None,
         };
+        let wait = due.map_or(LOOK, |d| d.min(LOOK));
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 4, wait.as_millis() as i32) };
+        if n != 0 || due.is_some() {
+            quiet = Instant::now();
+        }
         if wake_at.is_some_and(|t| Instant::now() >= t) {
             let busy = stroke.is_some();
             let mut act = a.tick(&mut fb, now(), busy);
@@ -247,11 +263,11 @@ fn run() -> io::Result<&'static str> {
         if hold.done(now()) {
             return Ok("buttons");
         }
-        if n == 0 && wait < IDLE {
-            continue;
+        if n == 0 && quiet.elapsed() >= IDLE {
+            return Ok("left alone");
         }
         if n == 0 {
-            return Ok("left alone");
+            continue;
         }
         if n < 0 {
             continue;
