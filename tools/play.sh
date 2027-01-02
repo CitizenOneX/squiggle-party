@@ -15,14 +15,15 @@ if [ "${1:-}" = --which ]; then
     exit
 fi
 cargo build -q --release --bin linedraw
-for u in rm1cc linedraw magicpaper; do
-    if $T "systemctl is-active --quiet $u"; then echo "$u is running on the tablet: end it first" >&2; exit 1; fi
-done
+SCREEN=/home/root/apps/launcher/screen
+$T "[ -x $SCREEN ]" || { echo "install rM1-launcher on the tablet first: https://github.com/CitizenOneX/rM1-launcher" >&2; exit 1; }
+now="$($T "$SCREEN status")"
+[ "$now" = xochitl ] || { echo "$now is running on the tablet: end it first" >&2; exit 1; }
 put $REL/linedraw linedraw
-put tools/launch launch
-put tools/restore restore
+put tools/app.conf app.conf 644
+$T "mkdir -p /home/root/apps/linedraw && mv $D/app.conf /home/root/apps/linedraw/app.conf"
 [ ! -f players ] || put players players 644
 echo "$here" > target/version
 put target/version version 644
 echo "copied to the tablet: $here"
-[ "${1:-}" = --copy ] || { $T $D/launch && echo "started: Quit on the screen, or Left+Right held for 2 seconds, ends it"; }
+[ "${1:-}" = --copy ] || { $T "$SCREEN run linedraw" && echo "started: Quit on the screen, or Left+Right held for 2 seconds, ends it"; }
