@@ -1,6 +1,6 @@
 //! The game on the tablet: reads the pen, a finger and the buttons, draws
-//! to the screen. Start it with tools/launch, which puts the tablet's own
-//! interface away and brings it back afterwards.
+//! to the screen. rM1-launcher starts it, puts the tablet's own interface
+//! away first and brings it back afterwards.
 
 use linedraw::app::{Act, App};
 use linedraw::chord::Hold;
@@ -9,12 +9,12 @@ use linedraw::fb::*;
 use linedraw::game::Game;
 use linedraw::party::read_scores;
 use linedraw::players::{history, players, read_profiles};
-use linedraw::rm1cc;
 use linedraw::score::Sample;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Every scored stroke is added here, to tune the scoring from real lines.
@@ -30,7 +30,7 @@ const SCORES: &str = "/home/root/linedraw/scores";
 const GAMES: &str = "/home/root/linedraw/games";
 /// Left alone this long, the game ends, so the tablet can sleep again.
 const IDLE: Duration = Duration::from_secs(1200);
-/// How often to look whether rM1cc wants the screen.
+/// How often to look whether we have been told to end.
 const LOOK: Duration = Duration::from_millis(250);
 /// A finger counts only this long after the pen was last near the screen:
 /// before that it is probably the drawing hand.
@@ -45,14 +45,21 @@ const RIGHT: u16 = 106;
 const EVIOCGRAB: u32 = 0x4004_4590;
 const EVIOCGKEY_96: u32 = 0x8060_4518;
 
+/// Set by SIGTERM. Results are saved as they come, so ending is all there is to do.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_term(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
 fn buttons_down(keys: &File) -> bool {
     let mut bits = [0u8; 96];
     let ok = unsafe { libc::ioctl(keys.as_raw_fd(), EVIOCGKEY_96 as _, bits.as_mut_ptr()) } >= 0;
     ok && [LEFT, RIGHT].iter().any(|k| bits[*k as usize / 8] & (1 << (k % 8)) != 0)
 }
 
-/// Keep the buttons to ourselves, so that rM1cc's starter, which is always
-/// listening, does not act on them. Only while none is held: a listener
+/// Keep the buttons to ourselves, so that nothing else that listens acts on
+/// them. Only while none is held: a listener
 /// that saw a press but not its release would think it held for ever.
 fn grab_buttons(keys: &File) {
     for _ in 0..100 {
@@ -220,15 +227,11 @@ fn run() -> io::Result<&'static str> {
     let mut waiting = false;
     let mut wake_at: Option<Instant> = None;
     let (mut slot, mut finger, mut finger_ok) = (0, (0, 0), false);
-    let mut looked = Instant::now();
     // Since when nothing has happened and nothing was due.
     let mut quiet = Instant::now();
     loop {
-        if looked.elapsed() >= LOOK {
-            looked = Instant::now();
-            if rm1cc::starting() {
-                return Ok("making way for rM1cc");
-            }
+        if STOP.load(Ordering::Relaxed) {
+            return Ok("told to");
         }
         if let Some((marker, _)) = next.filter(|_| waiting_for != next.map(|n| n.0)) {
             waiting_for = Some(marker);
@@ -413,6 +416,8 @@ fn run() -> io::Result<&'static str> {
 }
 
 fn main() {
+    // SAFETY: the handler only sets a flag.
+    unsafe { libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t) };
     match run() {
         Ok(why) => println!("linedraw: ended ({why})"),
         Err(e) => {

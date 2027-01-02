@@ -95,19 +95,17 @@ whose screens work differently.
      IdentitiesOnly yes
    ```
 
-2. Build the game, copy it to the tablet and start it:
+2. Install [rM1-launcher](https://github.com/CitizenOneX/rM1-launcher), which
+   gives the game the screen and starts it from the tablet's buttons.
+
+3. Build the game, copy it to the tablet and start it:
 
    ```
    tools/play.sh
    ```
 
-3. To start it without the computer, once:
-
-   ```
-   tools/setup-start.sh
-   ```
-
-   Then press **Left and Right together twice, quickly**.
+To start it without the computer, press **Left and Right together twice,
+quickly**. `gesture=` in [`tools/app.conf`](tools/app.conf) can change that.
 
 `tools/play.sh --copy` updates the game without starting it. It copies whatever
 is checked out, so a branch can be tried before it is merged;
@@ -121,10 +119,8 @@ after 20 minutes untouched.
 ### What it does to the tablet
 
 While the game runs, the tablet's own interface is stopped; it comes back when
-the game ends. Everything lives in `/home/root/linedraw`, except for the small
-service that `setup-start.sh` adds to `/etc/systemd/system`. That listens for
-the two buttons. `tools/setup-start.sh --remove` takes it away, and a
-reMarkable update may do so too: run it again to put it back.
+the game ends. Everything lives in `/home/root/linedraw`, except for
+`/home/root/apps/linedraw/app.conf`, which tells rM1-launcher about it.
 
 Players, results and every stroke are kept in that folder, to tune the scoring
 from real drawings. Delete `party.jsonl` and `strokes.jsonl` whenever you like.

@@ -11,6 +11,5 @@ pub mod game;
 pub mod mini;
 pub mod party;
 pub mod players;
-pub mod rm1cc;
 pub mod score;
 pub mod text;

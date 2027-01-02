@@ -30,5 +30,4 @@ files, with other needs. What is truly common will show with a third app.
   (the same file).
 - Thick lines, filled shapes and small vector pictures (`src/art.rs`).
 - Putting a page back under something that moves (`src/critters.rs`).
-- Starting and ending by the buttons (`src/chord.rs`, `tools/launch`,
-  `tools/restore`).
+- Ending by the buttons (`src/chord.rs`).
